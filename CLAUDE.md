@@ -17,5 +17,3 @@ Use this only for **new features**, or when the user says **"done"**:
 5. **Debug, if needed:** if anything is broken, use the debugger, then run the tester again.
 6. **Simplify:** once everything passes, use the simplifier, then run the tester one more time.
 7. **Commit.**
-
-When the user says "done" after a series of small tweaks, start at step 3 (Review), since the code is already built.
