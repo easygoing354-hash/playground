@@ -93,7 +93,7 @@
   <div class="bar">
     <form id="form" autocomplete="off">
       <input id="word" type="text" maxlength="24" placeholder="Type any word" aria-label="Word to turn into a planet" autocapitalize="off" spellcheck="false" enterkeyhint="go">
-      <button type="submit">Create</button>
+      <button type="button" id="create">Create</button>
     </form>
     <div class="tools">
       <button id="random" type="button">Surprise</button>
@@ -865,7 +865,14 @@ $('sound').addEventListener('click', () => {
 /* ---------- Buttons ---------- */
 let toastTimer;
 function toast(text) { const t = $('toast'); t.textContent = text; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 2600); }
-$('form').addEventListener('submit', (e) => { e.preventDefault(); const i = $('word'); if (visit(i.value)) { i.value = ''; i.blur(); } else { toast('Type a word first.'); i.focus(); } });
+// Click and Enter are handled directly: sandboxed frames can block form submission.
+function create() {
+  const i = $('word');
+  if (visit(i.value)) { i.value = ''; i.blur(); } else { toast('Type a word first.'); i.focus(); }
+}
+$('create').addEventListener('click', create);
+$('word').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); create(); } });
+$('form').addEventListener('submit', (e) => { e.preventDefault(); create(); });
 const WORDS = 'Aurora Velvet Thunder Marmalade Whisper Cobalt Saffron Lullaby Tempest Origami Juniper Nebula Paprika Solstice Bramble Mirage Tangerine Echo Labyrinth Honey Zephyr Quartz Midnight Pickle Horizon Obsidian Clementine Riddle Avalanche Firefly Biscuit Monsoon Indigo Tornado Willow Comet Cinnamon Lagoon Mosaic Sparrow Eclipse Peppermint Voyage Harbor Dragon Snow Magic Jupiter Atlantis Sahara'.split(' ');
 $('random').addEventListener('click', () => { const now = (next || world || {}).name; let w; do w = WORDS[Math.floor(Math.random() * WORDS.length)]; while (w === now); visit(w); });
 
