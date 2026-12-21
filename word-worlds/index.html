@@ -1,0 +1,938 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Word Worlds</title>
+<meta name="description" content="Type any word and it becomes a planet. The same word always makes the same world.">
+<meta name="theme-color" content="#04050a">
+<style>
+  :root {
+    --accent: #ffd9a0;
+    --ink: #f4f1ea;
+    --dim: rgba(244, 241, 234, .72);
+    --line: rgba(244, 241, 234, .22);
+    --glass: rgba(8, 10, 18, .62);
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #04050a; color: var(--ink); }
+  body { font: 400 16px/1.45 "Avenir Next", Avenir, "Segoe UI", Roboto, system-ui, sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; outline: none; }
+  canvas.dragging { cursor: grabbing; }
+  canvas:focus-visible { box-shadow: inset 0 0 0 3px var(--accent); }
+
+  .hud {
+    position: fixed; inset: 0; pointer-events: none;
+    display: flex; flex-direction: column; justify-content: flex-end; gap: 18px;
+    padding: max(16px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  }
+  .hud::before { content: ''; position: absolute; z-index: -1; inset: auto 0 0 0; height: min(460px, 62%); background: linear-gradient(to top, rgba(4, 5, 10, .78), rgba(4, 5, 10, .5) 45%, transparent); }
+  .card { max-width: 460px; transition: opacity .45s ease, transform .6s cubic-bezier(.2, .8, .2, 1); text-shadow: 0 1px 14px rgba(0, 0, 0, .75); }
+  .card.away { opacity: 0; transform: translateY(10px); }
+  .kind { margin: 0; color: var(--accent); font-weight: 600; }
+  h1 {
+    margin: 0 0 6px; font-family: Futura, "Avenir Next", "Century Gothic", "Trebuchet MS", sans-serif;
+    font-weight: 500; font-size: clamp(2.3rem, 9vw, 4.6rem); line-height: 1.02; letter-spacing: -.02em; overflow-wrap: anywhere;
+  }
+  h1.long { font-size: clamp(1.7rem, 6.4vw, 3.2rem); }
+  .note { margin: 0 0 12px; color: var(--ink); text-wrap: pretty; }
+  dl { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; font-size: .9rem; font-variant-numeric: tabular-nums; }
+  dl div { display: flex; gap: 6px; }
+  dt { color: var(--dim); }
+  dd { margin: 0; font-weight: 600; }
+
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; pointer-events: auto; max-width: 760px; }
+  form { flex: 1 1 280px; display: flex; min-width: 0; background: var(--glass); border: 1px solid var(--line); border-radius: 14px; -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+  form:focus-within { border-color: var(--accent); }
+  input { flex: 1; min-width: 0; height: 48px; padding: 0 16px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 17px; outline: none; }
+  input::placeholder { color: var(--dim); }
+  button { font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; border: 1px solid var(--line); background: var(--glass); height: 50px; padding: 0 16px; border-radius: 14px; -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+  button:hover { border-color: var(--dim); }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button[aria-pressed="true"] { color: #0a0b10; background: var(--accent); border-color: var(--accent); }
+  form button { margin: 4px; height: 40px; border: 0; border-radius: 10px; background: var(--accent); color: #0a0b10; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .tools { display: flex; gap: 8px; flex: 0 0 auto; }
+
+  .toast { position: fixed; left: 50%; top: max(20px, env(safe-area-inset-top)); transform: translate(-50%, -12px); max-width: calc(100vw - 40px); padding: 10px 16px; border-radius: 12px; background: var(--ink); color: #0a0b10; font-weight: 600; opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none; overflow-wrap: anywhere; }
+  .toast.on { opacity: 1; transform: translate(-50%, 0); }
+  .fail { position: fixed; inset: 0; display: grid; place-content: center; gap: 14px; justify-items: center; padding: 32px; text-align: center; background: #04050a; }
+  .fail p { margin: 0; max-width: 36ch; }
+
+  @media (max-width: 640px) {
+    .hud { gap: 14px; }
+    .tools { flex: 1 1 100%; }
+    .tools button { flex: 1; padding: 0 6px; }
+    .note { font-size: .97rem; }
+    dl { gap: 4px 14px; font-size: .84rem; }
+  }
+  @media (max-width: 640px) and (max-height: 700px) {
+    .hud::before { background: linear-gradient(to top, rgba(4, 5, 10, .85), rgba(4, 5, 10, .65) 70%, transparent); }
+  }
+  @media (max-width: 340px) {
+    h1.long { font-size: 1.5rem; }
+    .tools { gap: 6px; }
+    .tools button { padding: 0 3px; }
+  }
+  @media (max-height: 520px) { .note { display: none; } h1, h1.long { font-size: clamp(1.5rem, 7.5vh, 2.1rem); } .card { max-width: 340px; } }
+  @media (min-width: 641px) { .hud::before { inset: auto auto 0 0; width: min(900px, 90%); height: min(520px, 90%); background: radial-gradient(ellipse at 0 100%, rgba(4, 5, 10, .8), rgba(4, 5, 10, .45) 40%, transparent 68%); } }
+  @media (prefers-reduced-motion: reduce) { .card, .toast { transition: none; } }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" role="application" aria-label="A planet"></canvas>
+
+<div class="hud">
+  <section class="card away" id="card" aria-live="polite">
+    <p class="kind" id="kind"></p>
+    <h1 id="name"></h1>
+    <p class="note" id="note"></p>
+    <dl id="stats"></dl>
+  </section>
+  <div class="bar">
+    <form id="form" autocomplete="off">
+      <input id="word" type="text" maxlength="24" placeholder="Type any word" aria-label="Word to turn into a planet" autocapitalize="off" spellcheck="false" enterkeyhint="go">
+      <button type="submit">Create</button>
+    </form>
+    <div class="tools">
+      <button id="random" type="button">Surprise</button>
+      <button id="sound" type="button" aria-pressed="false">Sound</button>
+      <button id="photo" type="button">Photo</button>
+      <button id="share" type="button">Share</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<div class="fail" id="fail" role="alert" hidden><p id="failText"></p><button type="button" id="reload">Reload</button></div>
+
+<script>
+'use strict';
+/* ---------- Shaders ---------- */
+const VERT = `#version 300 es
+void main(){ vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2. - 1., 0., 1.); }`;
+
+// Integer hashing (pcg3d) keeps worlds the same on every GPU; sin()-based hashes do not.
+const NOISE = `#version 300 es
+precision highp float; precision highp int; precision highp samplerCube;
+uniform uint uSeed;
+// 1 below a, fading to 0 above b (smoothstep with swapped edges is undefined in GLSL).
+float falloff(float a, float b, float x){ return 1. - smoothstep(a, b, x); }
+uvec3 pcg3d(uvec3 v){
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return v;
+}
+vec3 hash3(vec3 c){ return vec3(pcg3d(uvec3(ivec3(c)) + uvec3(uSeed, uSeed >> 7u, uSeed >> 13u)) >> 8u) / 16777216.; }
+float grad(vec3 c, vec3 f, vec3 o){ return dot(hash3(c + o) * 2. - 1., f - o); }
+float noise(vec3 p){
+  vec3 c = floor(p), f = p - c, u = f * f * f * (f * (f * 6. - 15.) + 10.);
+  vec2 e = vec2(0., 1.);
+  return mix(mix(mix(grad(c, f, e.xxx), grad(c, f, e.yxx), u.x), mix(grad(c, f, e.xyx), grad(c, f, e.yyx), u.x), u.y),
+             mix(mix(grad(c, f, e.xxy), grad(c, f, e.yxy), u.x), mix(grad(c, f, e.xyy), grad(c, f, e.yyy), u.x), u.y), u.z);
+}
+`;
+
+// Runs once per world: paints terrain, climate and nebula into cube maps.
+const BAKE = NOISE + `
+uniform int uFace, uKind, uMode;
+uniform float uSize, uFreq, uSea, uMount, uWarpAmt;
+uniform vec3 uNebA, uNebB;
+layout(location = 0) out vec4 oA;
+layout(location = 1) out vec4 oB;
+float fbm(vec3 p, int n){
+  float s = 0., a = .5;
+  for (int i = 0; i < n; i++){ s += a * noise(p); p = p * 2.03 + 17.3; a *= .5; }
+  return s;
+}
+float ridged(vec3 p, int n){
+  float s = 0., a = .5, w = 1.;
+  for (int i = 0; i < n; i++){ float v = 1. - abs(noise(p)) * 1.9; v *= v * w; w = clamp(v * 1.6, 0., 1.); s += a * v; p = p * 2.07 + 9.1; a *= .5; }
+  return s;
+}
+float craters(vec3 p, float dens){
+  vec3 c = floor(p); float s = 0.;
+  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++){
+    vec3 k = c + vec3(x, y, z), h = hash3(k + 91.);
+    if (h.x > dens) continue;
+    float r = .22 + .5 * h.y * h.y, d = length(k + .5 + (h.zxy - .5) * .7 - p) / r;
+    if (d < 1.5) s += r * (d < 1. ? mix(-.9, .55, smoothstep(.35, 1., d)) : .55 * (1. - smoothstep(1., 1.5, d)));
+  }
+  return s;
+}
+vec3 warp(vec3 p){ return vec3(fbm(p + 3.1, 3), fbm(p + 41.7, 3), fbm(p + 83.3, 3)); }
+float terrain(vec3 p){
+  vec3 q = p * uFreq; q += warp(q) * uWarpAmt;
+  float c = fbm(q, 7) * 1.7;
+  if (uKind == 6) return c * .25 + craters(p * 2.6, .5) * .34 + craters(p * 6., .55) * .15 + craters(p * 15., .6) * .06;
+  float m = ridged(q * 2.2 + 5., 6);
+  if (uKind == 2) c += sin((q.y + warp(q * 1.6).x * 1.4) * 34.) * .02;
+  return c + m * uMount * smoothstep(-.12, .3, c - uSea) - uSea;
+}
+vec3 faceDir(vec2 s){
+  if (uFace == 0) return vec3(1., -s.y, -s.x);
+  if (uFace == 1) return vec3(-1., -s.y, s.x);
+  if (uFace == 2) return vec3(s.x, 1., s.y);
+  if (uFace == 3) return vec3(s.x, -1., -s.y);
+  if (uFace == 4) return vec3(s.x, -s.y, 1.);
+  return vec3(-s.x, -s.y, -1.);
+}
+// Square-root coding gives 8-bit heights extra precision around the shoreline.
+float enc(float h){ return clamp(.5 + .5 * sign(h) * sqrt(min(abs(h), 1.)), 0., 1.); }
+void main(){
+  vec3 p = normalize(faceDir(gl_FragCoord.xy / uSize * 2. - 1.));
+  oB = vec4(0.);
+  if (uMode == 1){
+    vec3 w = warp(p * 1.3) * 1.6;
+    float a = fbm(p * 1.5 + w, 6), b = fbm(p * 1.9 - w.zxy + 20., 6), dust = smoothstep(.0, .35, fbm(p * 3. + w * 1.4 + 50., 6));
+    vec3 c = uNebA * pow(max(a + .22, 0.), 2.4) + uNebB * pow(max(b + .16, 0.), 2.6);
+    oA = vec4(sqrt(clamp(c * (1. - .75 * dust), 0., 1.)), 1.);
+    return;
+  }
+  if (uKind == 5){
+    float storm = 0.;
+    vec3 s = p;
+    for (int i = 0; i < 4; i++){
+      vec3 h = hash3(vec3(float(i), 7., 3.));
+      float la = (h.x - .5) * 1.5, lo = h.y * 6.2832, sz = .07 + .17 * h.z * h.z;
+      vec3 c = vec3(cos(la) * cos(lo), sin(la), cos(la) * sin(lo));
+      vec3 dv = (s - c) * vec3(1., 1.7, 1.); float d = length(dv) / sz, k = exp(-d * d);
+      float an = k * 5.; s = c + (s - c) * cos(an) + cross(c, s - c) * sin(an);
+      storm = max(storm, exp(-d * d * 1.3) * step(.25, h.z));
+    }
+    vec3 w = warp(s * vec3(2.2, 5., 2.2));
+    float lat = s.y + w.x * .1 * uWarpAmt;
+    float band = fbm(vec3(lat * uFreq * 3.2, 0., 4.), 4) * 1.5 + fbm(s * vec3(4., 26., 4.) + w * 3., 5) * .5;
+    oA = vec4(vec3(128. / 255.), clamp(.5 + band, 0., 1.));
+    oB = vec4(clamp(.5 + fbm(s * vec3(9., 40., 9.) + w * 5., 5), 0., 1.), storm, .5, clamp(.5 + fbm(vec3(lat * uFreq * 1.7, 9., 1.), 3) * 1.6, 0., 1.));
+    return;
+  }
+  float h = terrain(p), e = 2.2 / uSize;
+  vec3 t = normalize(abs(p.y) < .9 ? cross(vec3(0., 1., 0.), p) : cross(vec3(1., 0., 0.), p)), b = cross(p, t);
+  float hx = terrain(normalize(p + t * e)), hy = terrain(normalize(p + b * e));
+  vec3 g = (t * (hx - h) + b * (hy - h)) / e, n = normalize(p - g * .13);
+  oA = vec4((n - p) * (127. / 255.) + 128. / 255., enc(h));
+  vec3 q = p * uFreq;
+  float moist = .5 + fbm(q * 1.4 + 31., 5) * 1.3;
+  float city = smoothstep(.02, .3, fbm(p * 5.5 + 71., 4)) * smoothstep(.0, .22, noise(p * 26. + 5.) + .12);
+  vec3 cw = warp(p * vec3(1.6, 2.4, 1.6) + 60.);
+  float cloud = .5 + fbm(p * vec3(2., 3.4, 2.) + cw * 2.1, 7) * 1.35;
+  float crack = pow(clamp(1. - abs(noise(q * 2.3 + cw * 1.2)) * 3.2, 0., 1.), 3.) + .6 * pow(clamp(1. - abs(noise(q * 6.1 + cw * 2.)) * 3., 0., 1.), 4.);
+  oB = clamp(vec4(moist, city, cloud, crack), 0., 1.);
+}`;
+
+// Runs every frame: one ray per pixel against planet, moons, rings and air.
+const SCENE = NOISE + `
+uniform samplerCube uA, uB, uSky;
+uniform vec2 uRes, uShift;
+uniform mat3 uCam, uSpin;
+uniform vec3 uSun, uAir, uCol[6], uCloudCol, uGlow, uRingCol, uRingCol2;
+uniform float uDist, uTime, uTexel, uCloud, uAirAmt, uIce, uLife, uAurora, uHyper, uDrift;
+uniform vec3 uRing; // inner, outer, opacity
+uniform vec4 uMoon[3];
+uniform vec3 uMoonCol[3];
+uniform int uKind;
+out vec4 outCol;
+const float TAN = .36;
+float gPix;
+
+float dec(float a){ float s = a * 2. - 1.; return s * abs(s); }
+vec2 hit(vec3 ro, vec3 rd, float r){ float b = dot(ro, rd), c = dot(ro, ro) - r * r, d = b * b - c; if (d < 0.) return vec2(1e9, -1e9); d = sqrt(d); return vec2(-b - d, -b + d); }
+mat2 rot(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+
+float ringDensity(float r, float px){
+  if (uRing.z <= 0. || r < uRing.x || r > uRing.y) return 0.;
+  float x = (r - uRing.x) / (uRing.y - uRing.x), d = .62, f = 7., a = .75;
+  for (int i = 0; i < 5; i++){ d += a * noise(vec3(r * f, 2.5, 8.5)) * (1. - smoothstep(.2, .7, px * f)); f *= 2.3; a *= .72; }
+  d *= smoothstep(0., .06, x) * falloff(.93, 1., x);
+  float gap = .3 + .45 * hash3(vec3(5., 5., 5.)).x;
+  d *= 1. - .93 * falloff(.02, .035, abs(x - gap));
+  return clamp(d, 0., 1.) * uRing.z;
+}
+// How much sunlight reaches a point: ring, moon and (optionally) planet shadows.
+float sunlight(vec3 p, bool planet){
+  float s = 1.;
+  if (planet){ float b = dot(p, uSun); float d = length(p - b * uSun), w = min(.03 - .13 * b, .3); s *= b > 0. ? 1. : smoothstep(1. - w, 1. + w, d); } // softer further behind the planet
+  else if (uRing.z > 0. && abs(uSun.y) > .01){ float t = -p.y / uSun.y; if (t > 0.) s *= 1. - .8 * ringDensity(length(p + uSun * t), .012); }
+  for (int i = 0; i < 3; i++){
+    if (uMoon[i].w <= 0.) continue;
+    vec3 m = uMoon[i].xyz - p; float b = dot(m, uSun);
+    if (b > uMoon[i].w * 1.01) s *= mix(.12, 1., smoothstep(uMoon[i].w * .75, uMoon[i].w * 1.25, length(m - b * uSun)));
+  }
+  return s;
+}
+vec3 space(vec3 rd){
+  vec3 n = textureLod(uSky, rd, 0.).rgb; vec3 col = n * n * .4;
+  for (int l = 0; l < 2; l++){
+    float sc = l == 0 ? 34. : 78.;
+    vec3 c = floor(rd * sc), h = hash3(c + float(l) * 300.);
+    vec3 s = normalize(c + .5 + (h - .5) * .5);
+    if (floor(s * sc) != c) continue;
+    vec3 k = hash3(c + 900.);
+    if (k.x > (l == 0 ? .2 : .11)) continue;
+    float d = length(rd - s) / (gPix * 1.05), m = pow(k.y, 9.) * 3. + .05, edge = smoothstep(0., .12, min(min(min(fract(rd.x * sc), fract(rd.y * sc)), fract(rd.z * sc)), 1. - max(max(fract(rd.x * sc), fract(rd.y * sc)), fract(rd.z * sc))));
+    col += mix(vec3(1., .72, .5), vec3(.6, .78, 1.), k.z) * m * (exp(-d * d) + .035 * m * exp(-d * .6)) * edge;
+  }
+  float a = max(dot(rd, uSun), 0.);
+  col += vec3(1., .93, .8) * (smoothstep(.99955, .9998, a) * 30. + pow(a, 2500.) * 3. + pow(a, 260.) * .45 + pow(a, 24.) * .07);
+  return col;
+}
+vec3 gas(vec3 o, vec4 A, vec4 B){
+  vec3 c = mix(uCol[0], uCol[1], smoothstep(.18, .5, A.a)); c = mix(c, uCol[2], smoothstep(.45, .8, A.a));
+  c = mix(c, uCol[3], smoothstep(.55, .85, B.a) * .7); c *= .78 + .44 * B.r;
+  c = mix(c, uCol[4], smoothstep(.2, .85, B.g) * .85);
+  return mix(c, uCol[5], smoothstep(.72, .98, abs(o.y)) * .6);
+}
+// Colour of the planet surface where the ray lands. p is a unit vector in world space.
+vec3 surface(vec3 p, vec3 rd, float px){
+  vec3 o = uSpin * p; float ndv = clamp(dot(p, -rd), .08, 1.);
+  float lod = max(log2(px / uTexel / sqrt(ndv)), 0.);
+  vec4 A = textureLod(uA, o, lod), B = textureLod(uB, o, lod);
+  float mu = dot(p, uSun), sh = sunlight(p, false);
+  vec3 sunCol = vec3(1.55, 1.5, 1.42) * sh;
+  if (uAirAmt > 0.) sunCol *= exp(-(vec3(.25, .6, 1.) * .5 + uAir * .2) * uAirAmt * .2 / (max(mu, 0.) + .12));
+  if (uKind == 5){ return gas(o, A, B) * (sunCol * smoothstep(-.06, 1., mu) * 1.12 + .006); }
+
+  float close = 1. - smoothstep(.0012, .006, px), h = dec(A.a);
+  if (close > 0.) h += close * (noise(o * 90.) * .02 + noise(o * 210.) * .011) * smoothstep(0., .04, abs(h));
+  vec3 n = normalize(o + (A.rgb - 128. / 255.) * (255. / 127.) * (uKind == 6 ? 1.5 : 1.25)) * uSpin;
+  bool liquid = uKind <= 1 || uKind == 7;
+  float sea = liquid ? falloff(-.004, .004, h) : 0., up = max(h, 0.), m = B.r;
+  vec3 c;
+  if (uKind == 4){
+    c = mix(uCol[0], uCol[1], smoothstep(-.3, .35, h)); c = mix(c, uCol[2], smoothstep(.3, .7, h));
+  } else if (uKind == 2 || uKind == 6 || uKind == 3){
+    c = mix(uCol[0], uCol[1], smoothstep(-.35, .05, h)); c = mix(c, uCol[2], smoothstep(.0, .4, h)); c = mix(c, uCol[3], smoothstep(.42, .72, m) * .6);
+    if (uKind == 3) c = mix(c, uCol[4], smoothstep(.35, .95, B.a) * .75);
+  } else {
+    c = mix(uCol[3], uCol[4], smoothstep(.26, .5, m)); c = mix(uCol[2], c, smoothstep(.0, .03, h));
+    c = mix(c, uCol[5], smoothstep(.3, .62, up + (.5 - m) * .15));
+    vec3 w = mix(uCol[1], uCol[0], smoothstep(0., .22, -h));
+    c = mix(c, w, sea);
+  }
+  c *= .9 + .2 * smoothstep(.3, .7, m) * (1. - sea);
+  float frost = smoothstep(uIce - .03, uIce + .05, abs(o.y) + up * .45 + (m - .5) * .22) ;
+  c = mix(c, vec3(.86, .91, .96), frost); sea *= 1. - frost;
+
+  n = normalize(mix(n, p, sea)); if (sea > .1) n = normalize(n + (vec3(noise(o * 120. + uTime * .25), noise(o * 131. - uTime * .2), noise(o * 111.)) * .035 * sea * (1. - smoothstep(.004, .012, px))) * uSpin);
+  float nl = dot(n, uSun), day = smoothstep(-.1, .18, mu);
+  float li = clamp(nl, 0., 1.) * day;
+
+  // Clouds drift over the ground and cast a shadow on it.
+  float cl = 0., cs = 0.; vec3 cc = vec3(0.);
+  if (uCloud > 0.){
+    vec3 oc = o; oc.xz *= rot(uDrift); vec3 so = uSpin * uSun; so.xz *= rot(uDrift);
+    float th = 1. - uCloud, k = textureLod(uB, oc, lod).b, k2 = textureLod(uB, normalize(oc + so * .022), lod).b;
+    if (close > 0.) k += close * noise(oc * 75.) * .07;
+    cl = smoothstep(th, th + .3, k); cs = smoothstep(th, th + .3, textureLod(uB, normalize(oc + so * .013), lod + 1.).b);
+    cc = uCloudCol * (sunCol * smoothstep(-.06, .75, mu) * clamp(.86 + (k - k2) * 3.2, .35, 1.35) + .004);
+    cl *= .94;
+  }
+  vec3 col = c * (sunCol * li * (1. - .6 * cs) + (vec3(.012) + uAir * .03 * day) * (uAirAmt > 0. ? 1. : .3));
+  vec3 hv = normalize(uSun - rd);
+  float sp = pow(max(dot(n, hv), 0.), 420.) * 2.2 + pow(max(dot(n, hv), 0.), 60.) * .12;
+  float fr = pow(1. - ndv, 5.);
+  col += sea * (sunCol * sp * day * (1. - cs) + uAir * fr * .25 * day);
+  if (uKind == 3) col += sunCol * pow(max(dot(n, hv), 0.), 45.) * .3 * day;
+
+  float night = falloff(-.16, .06, mu);
+  if (uKind == 4) col += uGlow * (pow(B.a, 1.6) * 2.6 + .55 * falloff(-.5, -.12, h)) * (.35 + .65 * falloff(-.1, .35, h)) * (.85 + .15 * sin(uTime * .8 + B.r * 40.));
+  if (uLife > 0.){
+    float land = liquid ? smoothstep(.0, .02, h) * (1. - smoothstep(.3, .45, h)) : 1.;
+    vec3 g = o * 95.; vec3 ch = hash3(floor(g)); float fine = 1. - smoothstep(.002, .007, px);
+    float dots = falloff(.05, .36, length(fract(g) - .5 - (ch - .5) * .5)) * step(.35, ch.x) * (.4 + 2.6 * ch.y * ch.y);
+    float web = pow(clamp(1. - abs(noise(o * 34.)) * 4.5, 0., 1.), 3.);
+    float lum = B.g * mix(.07 + .5 * web * smoothstep(.3, .8, B.g), dots * .8 + web * .32, fine);
+    if (uKind == 7) lum = pow(B.a, 1.4) * .8 + dots * fine * .3 * B.g;
+    col += uGlow * lum * land * (1. - frost) * uLife * night * 1.7;
+  }
+  col = mix(col, cc, cl);
+  if (uAurora > 0.){
+    vec3 q = o; q.xz *= rot(uTime * .03);
+    float lat = abs(o.y) + noise(q * 3.) * .09, bnd = falloff(.0, .055, abs(lat - .83)) + .5 * falloff(.0, .03, abs(lat - .755));
+    float cur = .35 + .65 * smoothstep(-.3, .5, noise(vec3(q.xz * 15., uTime * .15)) + noise(vec3(q.xz * 38., uTime * .3)) * .6);
+    col += mix(uGlow, vec3(.15, 1., .55), .7) * bnd * cur * uAurora * falloff(-.2, .15, mu) * .75;
+  }
+  return col;
+}
+void air(vec3 ro, vec3 rd, float far, inout vec3 col){
+  if (uAirAmt <= 0.) return;
+  const float RA = 1.12, H = .021;
+  vec2 a = hit(ro, rd, RA); float t0 = max(a.x, 0.), t1 = min(a.y, far);
+  if (t1 <= t0) return;
+  vec3 beta = uAir * uAirAmt * 6.; float ds = (t1 - t0) / 12., od = 0.; vec3 sum = vec3(0.);
+  float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))));
+  for (int i = 0; i < 12; i++){
+    vec3 p = ro + rd * (t0 + ds * (float(i) + .25 + .5 * jit)); float r = length(p), d = exp(-max(r - 1., 0.) / H) * ds; od += d;
+    float x = 1. - dot(p, uSun) / r;
+    float path = H * min(exp(-.00287 + x * (.459 + x * (3.83 + x * (-6.8 + x * 5.25)))), 1e4) * d / ds;
+    sum += d * exp(-(beta + .6) * (od * .5 + path * .55));
+  }
+  float mu = dot(rd, uSun), g = .76;
+  float mie = .0796 * (1. - g * g) / pow(1. + g * g - 2. * g * mu, 1.5);
+  col = col * exp(-beta * od * .5) + sum * (beta * (.55 + .4 * mu * mu) + vec3(1., .85, .65) * mie * 5. * min(uAirAmt, 1.)) * 1.5;
+}
+vec3 hyper(vec2 uv){
+  float r = length(uv) + 1e-3, a = atan(uv.y, uv.x) / 6.2831853; vec3 col = vec3(0.);
+  for (int i = 0; i < 3; i++){
+    float n = 70. + 60. * float(i), id = floor(a * n); vec3 h = hash3(vec3(id, float(i), 77.));
+    float z = fract(h.x + uTime * (.7 + h.y) - log(r) * .22), w = abs(fract(a * n) - .5);
+    col += mix(uGlow, vec3(.75, .87, 1.), .6 + .4 * h.z) * falloff(.0, .5, w * (1.5 + 2. * h.y)) * smoothstep(.55, 1., z) * smoothstep(.02, .5, r) * step(.45, h.z);
+  }
+  return col * 1.3;
+}
+vec3 over(vec3 col, vec4 l){ return mix(col, l.rgb, l.a); }
+void main(){
+  float mn = min(uRes.x, uRes.y); vec2 uv = (gl_FragCoord.xy * 2. - uRes) / mn; gPix = 2. * TAN / mn;
+  vec3 ro = uCam[2] * uDist, rd = uCam * normalize(vec3((uv - uShift) * TAN, -1.));
+  vec3 col = space(rd);
+
+  float tc = -dot(ro, rd), b2 = max(dot(ro, ro) - tc * tc, 0.), bd = sqrt(b2), px = gPix * max(tc, .1);
+  float cov = tc > 0. ? clamp((1. - bd) / px + .5, 0., 1.) : 0., tp = tc - sqrt(max(1. - b2, 0.));
+
+  vec4 ring = vec4(0.); float tr = 1e9;
+  if (uRing.z > 0. && abs(rd.y) > 1e-4){
+    float t = -ro.y / rd.y;
+    if (t > 0.){
+      vec3 q = ro + rd * t; float r = length(q), rp = gPix * t / max(abs(rd.y), .08), d = ringDensity(r, rp);
+      if (d > 0.){
+        float side = ro.y * uSun.y > 0. ? 1. : .42, fwd = pow(max(dot(rd, uSun), 0.), 8.) * .9;
+        vec3 rc = mix(uRingCol, uRingCol2, clamp(.5 + 1.1 * noise(vec3(r * 5., 1.5, 3.5)), 0., 1.));
+        ring = vec4(rc * (sunlight(q, true) * (side + fwd) * 1.05 + .012), min(d * (1. + .25 * (1. - abs(rd.y))), 1.)); tr = t;
+      }
+    }
+  }
+  vec4 moon = vec4(0.); float tm = 1e9;
+  for (int i = 0; i < 3; i++){
+    float R = uMoon[i].w; if (R <= 0.) continue;
+    vec3 mo = ro - uMoon[i].xyz; float t = -dot(mo, rd); if (t < 0. || t > tm) continue;
+    float q2 = max(dot(mo, mo) - t * t, 0.), p2 = gPix * t, cv = clamp((R - sqrt(q2)) / p2 + .5, 0., 1.); if (cv <= 0.) continue;
+    vec3 n = normalize(mo + rd * (t - sqrt(max(R * R - q2, 0.)))), k = n * (3. + float(i)) + float(i) * 13.;
+    float a = noise(k) + .5 * noise(k * 2.3) + .3 * noise(k * 5.1), e = noise(k + uSun * .12) + .5 * noise(k * 2.3 + uSun * .2);
+    float l = smoothstep(-.03, .9, dot(n, uSun) + (noise(k) + .5 * noise(k * 2.3) - e) * .9);
+    moon = vec4(uMoonCol[i] * (.75 + .6 * a) * (l * 1.5 * sunlight(uMoon[i].xyz + n * R, true) + .006), cv); tm = t;
+  }
+  bool rb = tr > tc, mb = tm > tc, mr = tm > tr;
+  if (mb && (!rb || mr)) col = over(col, moon);
+  if (rb) col = over(col, ring);
+  if (mb && rb && !mr) col = over(col, moon);
+  if (cov > 0.) col = mix(col, surface(normalize(ro + rd * tp), rd, gPix * tp), cov);
+  if (bd < 1.12) air(ro, rd, cov > .5 ? tp : 1e9, col);
+  if (!mb && (rb || mr)) col = over(col, moon);
+  if (!rb) col = over(col, ring);
+  if (!mb && !rb && !mr) col = over(col, moon);
+
+  if (uHyper > 0.) col = mix(col, hyper(uv - uShift), uHyper * .92);
+  col *= (1. - .1 * dot(uv, uv) * .5);
+  col = max(col, 0.) * .92; col = clamp(col * (2.51 * col + .03) / (col * (2.43 * col + .59) + .14), 0., 1.);
+  col = pow(col, vec3(1. / 2.2)) + (hash3(vec3(gl_FragCoord.xy, 1.)).x - .5) / 255.;
+  outCol = vec4(col, 1.);
+}`;
+
+/* ---------- Turning a word into a world ---------- */
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const MAX = 24;
+// With the u flag this matches only unpaired surrogates, which encodeURIComponent rejects; real emoji stay.
+const tidy = (s) => Array.from(String(s).replace(/[\ud800-\udfff]/gu, '').normalize('NFC').replace(/\s+/g, ' ').trim()).slice(0, MAX).join('').trim();
+
+function hashWord(s) { // FNV-1a over UTF-8 with a final scramble
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(s)) h = Math.imul(h ^ b, 0x01000193);
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b); h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+function rng(a) { // mulberry32
+  return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const hue = (h) => ((h % 360) + 360) % 360;
+function hsl(h, s, l) { // CSS-style HSL to linear RGB
+  const a = s * Math.min(l, 1 - l), f = (n) => { const k = (n + hue(h) / 30) % 12; return lin(l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))); };
+  return [f(0), f(8), f(4)];
+}
+
+const TERRA = 0, OCEAN = 1, DESERT = 2, ICE = 3, LAVA = 4, GAS = 5, BARREN = 6, GLOW = 7;
+const KINDS = ['Living world', 'Ocean world', 'Desert world', 'Ice world', 'Lava world', 'Gas giant', 'Cratered world', 'Glowing world'];
+const NOTES = [
+  ['Its cities glow at night and its rivers are named after grandmothers.', 'Forests here change colour whenever somebody sings.', 'The locals have forty words for a good breeze.', 'Every coastline has a lighthouse, and every lighthouse has a cat.'],
+  ['One small island chain, and everyone wants to live on it.', 'The tides are so slow that people schedule birthdays around them.', 'Whatever swims down there hums in perfect harmony.', 'Sailors steer by the smell of the clouds.'],
+  ['The dunes move at night and are always polite about it.', 'It rained here once. There is a museum about it.', 'Travellers follow glass left behind by old lightning.', 'The wind has carved something that looks like a door.'],
+  ['The ice sings when the sun comes up.', 'Under the crust there is a warm sea nobody has visited.', 'Snowflakes here are the size of dinner plates.', 'Footprints last about nine thousand years.'],
+  ['The ground is new every morning.', 'Best seen from a distance, ideally with sunglasses.', 'Its rivers glow brightly enough to read by.', 'The weather forecast is always the same: hot, then hotter.'],
+  ['There is nowhere to land, but the view is worth the trip.', 'One of its storms is older than language.', 'It could swallow a thousand Earths and still look calm.', 'Balloon explorers report that the upper clouds taste of tin.'],
+  ['Silent, still, and covered in very old stories.', 'Each crater has a name. Most of them are Kevin.', 'With no wind, your flag would stand here forever.', 'You can jump high enough here to reconsider things.'],
+  ['After sunset the whole surface lights up like a held breath.', 'The plants here glow brighter when they are listened to.', 'Nobody has ever needed a torch.', 'Its forests blink in patterns that might be jokes.'],
+];
+// Some words already sound like a place. These steer the kind of world; the rest is chance.
+const HINTS = {
+  [LAVA]: 'fire lava volcano ember inferno magma burn dragon phoenix hell heat flame rage spicy furnace',
+  [ICE]: 'ice snow winter frost frozen arctic glacier blizzard cold cool polar penguin antarctica',
+  [OCEAN]: 'ocean sea water wave fish whale dolphin blue pacific atlantic surf island mermaid shark atlantis',
+  [DESERT]: 'desert sand dune sahara mars cactus dust camel egypt pyramid gold copper',
+  [GAS]: 'jupiter saturn giant cloud storm wind thunder king money titan balloon marble',
+  [BARREN]: 'moon mercury rock stone crater grey gray silence alone empty bone iron',
+  [GLOW]: 'magic dream neon alien glow love music fairy avatar party wizard disco unicorn jungle electric',
+  [TERRA]: 'earth home life forest garden peace hope green nature family mother spring happy playground',
+};
+const HINT = new Map(Object.entries(HINTS).flatMap(([k, ws]) => ws.split(' ').map((w) => [w, +k])));
+
+function makeWorld(raw) {
+  const name = tidy(raw), key = name.toLowerCase(), seed = hashWord(key), r = rng(seed);
+  const rand = (a, b) => a + (b - a) * r(), pick = (a) => a[Math.floor(r() * a.length)];
+  const roll = r(), odds = [.24, .36, .47, .57, .67, .84, .9, 1.01];
+  const kind = HINT.has(key) ? HINT.get(key) : odds.findIndex((o) => roll < o);
+  const w = { name, seed, kind, freq: rand(1.15, 1.9), sea: 0, mount: rand(.3, .6), warp: rand(.7, 1.6), cloud: 0, air: 0, ice: 9, life: 0, aurora: 0, cloudCol: [.95, .96, .98], glow: hsl(36, 1, .62) };
+  const j = (n) => rand(-n, n);
+  let airHue = 212 + j(10), accent, airSat = .62;
+  if (kind === TERRA) {
+    const leaf = pick([105, 95, 120, 80, 28, 160]) + j(10), sea = pick([212, 205, 190, 222]) + j(6);
+    w.sea = rand(-.02, .12); w.cloud = rand(.38, .52); w.air = rand(.8, 1.15); w.ice = rand(.78, .96); w.life = 1; w.aurora = r() < .5 ? 1 : 0;
+    w.col = [hsl(sea, .68, .13), hsl(sea - 20, .5, .38), hsl(42, .42, .66), hsl(38 + j(8), .42, .5), hsl(leaf, .42, .25), hsl(28, .18, .42)];
+    accent = [leaf < 50 ? 30 : leaf, .6, .76];
+  } else if (kind === OCEAN) {
+    const sea = pick([200, 188, 212, 176, 222]) + j(8);
+    w.sea = rand(.3, .42); w.cloud = rand(.42, .58); w.air = rand(.9, 1.3); w.ice = rand(.88, 1.02); w.life = .6; w.aurora = r() < .4 ? 1 : 0; airHue = sea + 6;
+    w.col = [hsl(sea, .7, .17), hsl(sea - 16, .58, .44), hsl(46, .5, .72), hsl(80, .4, .4), hsl(130, .45, .28), hsl(30, .2, .45)];
+    accent = [sea, .8, .76];
+  } else if (kind === DESERT) {
+    const h = pick([22, 32, 14, 40, 6]) + j(6);
+    w.cloud = r() < .5 ? rand(.2, .3) : 0; w.air = rand(.45, .8); w.ice = r() < .5 ? rand(.9, 1) : 9; airHue = h + 6; airSat = .45; w.cloudCol = hsl(h + 8, .5, .84);
+    w.col = [hsl(h - 6, .42, .22), hsl(h, .48, .44), hsl(h + 10, .5, .68), hsl(h - 10, .5, .32), [0, 0, 0], [0, 0, 0]];
+    accent = [h + 8, .85, .74];
+  } else if (kind === ICE) {
+    const h = pick([200, 190, 215, 260, 170]) + j(8);
+    w.cloud = r() < .6 ? rand(.28, .4) : 0; w.air = rand(.4, .8); w.ice = rand(.6, .85); w.aurora = 1; airHue = h; w.glow = hsl(h - 40, .9, .6);
+    w.col = [hsl(h, .3, .46), hsl(h - 4, .26, .74), hsl(h, .2, .92), hsl(h + 10, .32, .62), hsl(h + 12, .6, .26), [0, 0, 0]];
+    accent = [h, .8, .83];
+  } else if (kind === LAVA) {
+    const h = pick([16, 24, 8, 36, 300, 195]) + j(5);
+    w.freq *= 1.15; w.cloud = r() < .4 ? rand(.2, .3) : 0; w.cloudCol = [.12, .1, .1]; w.air = rand(.35, .7); airHue = h; w.glow = hsl(h, 1, .5);
+    w.col = [hsl(h, .2, .05), hsl(h, .12, .13), hsl(h, .1, .27), [0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    accent = [h + 6, 1, .72];
+  } else if (kind === GAS) {
+    const h = pick([28, 36, 200, 215, 265, 330, 165, 12]) + j(10), g = pick([18, -28, 40, 150]);
+    w.freq = rand(1.2, 2.3); w.warp = rand(.5, 1.5); w.air = rand(.35, .6); airHue = h + 8; airSat = .45; w.glow = hsl(h, .9, .65);
+    w.col = [hsl(h - 8, .4, .34), hsl(h, .4, .58), hsl(h + 8, .36, .85), hsl(h + g, .42, .44), hsl(h + g * .6, .55, .52), hsl(h + 20, .3, .4)];
+    accent = [h, .75, .78];
+  } else if (kind === BARREN) {
+    const h = pick([30, 220, 16, 45, 350]) + j(10), s = rand(.04, .24);
+    w.col = [hsl(h, s, .2), hsl(h, s, .4), hsl(h, s * .8, .62), hsl(h + 16, s * 1.3, .32), [0, 0, 0], [0, 0, 0]];
+    w.glow = hsl(h, .5, .7); accent = [h, .45, .8];
+  } else {
+    const h = pick([280, 310, 175, 255, 335, 145]) + j(10), sea = h + pick([-70, 60, 150]);
+    w.sea = rand(-.02, .16); w.cloud = rand(.28, .44); w.air = rand(.8, 1.2); w.ice = r() < .3 ? .95 : 9; w.life = 1.5; airHue = h + j(30); w.glow = hsl(h + pick([120, 170, 60]), 1, .6);
+    w.cloudCol = hsl(h, .4, .92); w.col = [hsl(sea, .7, .14), hsl(sea, .7, .42), hsl(h + 30, .4, .66), hsl(h + 24, .45, .42), hsl(h, .5, .28), hsl(h - 20, .3, .5)];
+    accent = [h, .9, .82];
+  }
+  w.airCol = hsl(airHue, airSat, .6);
+  w.accent = `hsl(${hue(accent[0]).toFixed(0)} ${accent[1] * 100}% ${accent[2] * 100}%)`;
+  const nh = pick([225, 262, 200, 320]) + j(14); w.nebA = hsl(nh, .7, .5); w.nebB = hsl(nh + pick([-45, 60, 115]), .65, .5);
+  const ringed = key === 'saturn' || r() < (kind === GAS ? .68 : .24), inner = rand(1.32, 1.55), rh = r() < .7 ? rand(18, 48) : rand(180, 320);
+  w.ring = ringed ? [inner, inner + rand(.45, .95), rand(.75, 1)] : [0, 0, 0];
+  w.ringCol = hsl(rh, .3, .72); w.ringCol2 = hsl(rh + rand(-25, 25), .35, .42);
+  const base = ringed ? w.ring[1] + .35 : 1.75, count = Math.floor(r() * 3.6);
+  w.moons = Array.from({ length: count }, (_, i) => ({ d: base + i * .62 + rand(0, .25), size: rand(.055, .15), speed: rand(.05, .11) / (1 + i * .6), at: rand(0, 6.28), tilt: rand(-.3, .3), col: hsl(rand(0, 360), rand(.02, .22), rand(.5, .72)) }));
+  w.tilt = rand(-.5, .5); w.yaw = rand(0, 6.28); w.pitch = ringed ? rand(.2, .42) : rand(-.12, .3); w.phase = pick([-1, 1]) * rand(.55, 1.05); w.sunY = rand(.16, .34) * pick([-1, 1]);
+  w.day = kind === GAS ? rand(7, 18) : rand(14, 70); w.spin = kind === GAS ? .05 : .032;
+  w.grav = kind === GAS ? rand(1.4, 3.1) : kind === BARREN ? rand(.1, .5) : rand(.5, 1.7);
+  const [lo, hi] = [[4, 24], [8, 30], [28, 74], [-140, -38], [640, 1480], [-170, -90], [-90, 160], [9, 32]][kind];
+  w.temp = Math.round(rand(lo, hi)); w.note = pick(NOTES[kind]); w.dist = ringed ? 5.3 : 3.95;
+  return w;
+}
+
+/* ---------- WebGL ---------- */
+const canvas = $('view');
+const coarse = matchMedia('(pointer: coarse)').matches;
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+let gl, bakeP, sceneP, tex, fbo, CUBE = coarse ? 512 : 1024;
+const SKY = 512;
+
+function program(fragment) {
+  const p = gl.createProgram();
+  const parts = [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, fragment]].map(([type, src]) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(p, s);
+    return s;
+  });
+  gl.linkProgram(p);
+  return { p, parts, at: new Map() };
+}
+function check({ p, parts }) {
+  if (gl.getProgramParameter(p, gl.LINK_STATUS) || gl.isContextLost()) return;
+  throw new Error(parts.map((s) => gl.getShaderInfoLog(s)).join('\n') + gl.getProgramInfoLog(p));
+}
+function uniformAt(prog, name) {
+  if (!prog.at.has(name)) prog.at.set(name, gl.getUniformLocation(prog.p, name));
+  return prog.at.get(name);
+}
+// Set several uniforms with one setter, e.g. setAll(sceneP, 'uniform1f', { uTime: 0 }).
+function setAll(prog, setter, values) {
+  for (const name in values) gl[setter](uniformAt(prog, name), values[name]);
+}
+function cube(size) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_CUBE_MAP, t);
+  gl.texStorage2D(gl.TEXTURE_CUBE_MAP, Math.log2(size) + 1, gl.RGBA8, size, size);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  return t;
+}
+function initGL() {
+  gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+  if (!gl) return false;
+  bakeP = program(BAKE); sceneP = program(SCENE); check(bakeP); check(sceneP);
+  tex = [cube(CUBE), cube(CUBE), cube(SKY)]; fbo = gl.createFramebuffer();
+  return true;
+}
+// Baking is split into tiles so no single frame stalls for long.
+const TILES = 2, TILES_PER_FACE = TILES * TILES, TERRAIN_STEPS = 6 * TILES_PER_FACE, STEPS = TERRAIN_STEPS + 6;
+function bakeStep(w, i) {
+  const sky = i >= TERRAIN_STEPS, size = sky ? SKY : CUBE;
+  const face = sky ? i - TERRAIN_STEPS : Math.floor(i / TILES_PER_FACE);
+  const target = gl.TEXTURE_CUBE_MAP_POSITIVE_X + face;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target, sky ? tex[2] : tex[0], 0);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, target, sky ? null : tex[1], 0);
+  gl.drawBuffers(sky ? [gl.COLOR_ATTACHMENT0] : [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+  gl.useProgram(bakeP.p); gl.viewport(0, 0, size, size);
+  setAll(bakeP, 'uniform1ui', { uSeed: w.seed });
+  setAll(bakeP, 'uniform1i', { uFace: face, uKind: w.kind, uMode: sky ? 1 : 0 });
+  setAll(bakeP, 'uniform1f', { uSize: size, uFreq: w.freq, uSea: w.sea, uMount: w.mount, uWarpAmt: w.warp });
+  setAll(bakeP, 'uniform3fv', { uNebA: w.nebA, uNebB: w.nebB });
+  if (!sky) {
+    const tile = i % TILES_PER_FACE, side = size / TILES;
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor((tile % TILES) * side, Math.floor(tile / TILES) * side, side, side);
+  }
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.disable(gl.SCISSOR_TEST); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (i === STEPS - 1) for (const t of tex) { gl.bindTexture(gl.TEXTURE_CUBE_MAP, t); gl.generateMipmap(gl.TEXTURE_CUBE_MAP); }
+}
+
+/* ---------- View state and drawing ---------- */
+let world = null, next = null, ready = false;
+let phase = 'idle', phaseT = 0, bakeAt = 0;
+let time = 0, last = 0, raf = 0, dirty = true, lost = false;
+const cam = { yaw: 0, pitch: .1, dist: 4.3, vYaw: 0, vPitch: 0, goal: 4.3 }; // vYaw, vPitch: spin left over from a drag; goal: distance being zoomed to
+let scale = 1;
+
+function layout(w, h) { // Nudge the planet away from the text.
+  if (w > h * 1.1) return [Math.min(.55, (w / h - 1) * .65), .06];
+  // On short phones, rise clear of the text (about 311 CSS px tall) as far as the top edge allows. The planet's radius is about .8 here.
+  const clear = .8 - (canvas.clientHeight - 622) / canvas.clientWidth;
+  return [0, Math.max(Math.min(.36, (h / w - .8) * .3), Math.min(clear, h / w - .85))];
+}
+// How far the current word change has got: extra camera distance and warp-streak strength.
+function transition() {
+  if (phase === 'out') return { away: phaseT ** 3 * 60, hyper: phaseT ** 2 };
+  if (phase === 'bake') return { away: 60, hyper: 1 };
+  if (phase === 'in') return { away: (1 - phaseT) ** 4 * 60, hyper: (1 - phaseT) ** 5 };
+  return { away: 0, hyper: 0 };
+}
+// Camera axes (right, up, back) as a column-major matrix; roll tilts the planet on screen.
+function cameraMatrix(roll) {
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch), cr = Math.cos(roll), sr = Math.sin(roll);
+  const right = [cy, 0, -sy], up = [-sp * sy, cp, -sp * cy], back = [cp * sy, sp, cp * cy];
+  return [...right.map((v, i) => v * cr + up[i] * sr), ...up.map((v, i) => v * cr - right[i] * sr), ...back];
+}
+function draw(w, h) {
+  const { away, hyper } = transition();
+  gl.viewport(0, 0, w, h); gl.useProgram(sceneP.p);
+  tex.forEach((t, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_CUBE_MAP, t); });
+  gl.activeTexture(gl.TEXTURE0);
+
+  const spin = time * world.spin, cs = Math.cos(spin), ss = Math.sin(spin);
+  gl.uniformMatrix3fv(uniformAt(sceneP, 'uCam'), false, cameraMatrix(world.tilt));
+  gl.uniformMatrix3fv(uniformAt(sceneP, 'uSpin'), false, [cs, 0, ss, 0, 1, 0, -ss, 0, cs]);
+
+  const sunYaw = world.yaw + world.phase, sunLen = Math.hypot(1, world.sunY);
+  const moons = new Float32Array(12), moonCols = new Float32Array(9); // three moons at most; size 0 means none
+  world.moons.forEach((m, i) => {
+    const a = m.at + time * m.speed;
+    moons.set([Math.cos(a) * m.d, Math.sin(a) * m.d * Math.sin(m.tilt), Math.sin(a) * m.d * Math.cos(m.tilt), m.size], i * 4);
+    moonCols.set(m.col, i * 3);
+  });
+
+  setAll(sceneP, 'uniform1ui', { uSeed: world.seed });
+  setAll(sceneP, 'uniform1i', { uA: 0, uB: 1, uSky: 2, uKind: world.kind });
+  setAll(sceneP, 'uniform1f', {
+    uDist: cam.dist + away, uTime: time, uTexel: 1.5708 / CUBE, uHyper: hyper, uDrift: time * .008,
+    uCloud: world.cloud, uAirAmt: world.air, uIce: world.ice, uLife: world.life, uAurora: world.aurora,
+  });
+  setAll(sceneP, 'uniform2fv', { uRes: [w, h], uShift: layout(w, h) });
+  setAll(sceneP, 'uniform3fv', {
+    uSun: [Math.sin(sunYaw) / sunLen, world.sunY / sunLen, Math.cos(sunYaw) / sunLen],
+    uAir: world.airCol, uCloudCol: world.cloudCol, uGlow: world.glow, uCol: world.col.flat(),
+    uRing: world.ring, uRingCol: world.ringCol, uRingCol2: world.ringCol2, uMoonCol: moonCols,
+  });
+  setAll(sceneP, 'uniform4fv', { uMoon: moons });
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+function fit() {
+  const d = Math.min(devicePixelRatio || 1, 2) * scale, w = Math.max(1, Math.round(canvas.clientWidth * d)), h = Math.max(1, Math.round(canvas.clientHeight * d));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; dirty = true; }
+}
+
+// Drop resolution step by step while frames run slow. If three steps bring no real gain
+// (e.g. a 30 fps battery saver), go back to full sharpness until the next world.
+const perf = { n: 0, sum: 0, start: 0, steps: 0, done: false };
+function resetPerf() { perf.n = perf.sum = perf.start = perf.steps = 0; perf.done = false; }
+function adapt(ms) {
+  if (perf.done || phase !== 'idle' || ms > 400) return;
+  perf.sum += ms; if (++perf.n < 40) return;
+  const avg = perf.sum / perf.n; perf.n = perf.sum = 0;
+  if (perf.steps === 3 && avg > perf.start * .85) { scale = 1; perf.done = true; return; }
+  if (avg <= 21 || scale <= .45) return;
+  perf.start = perf.start || avg; perf.steps++; scale = Math.max(.45, scale * .8);
+}
+
+function frame(now) {
+  raf = 0; if (lost) return;
+  const ms = last ? now - last : 16, dt = Math.min(ms, 100) / 1000; last = now;
+  const still = calm.matches;
+
+  if (phase === 'out') {
+    phaseT += dt / .55;
+    if (phaseT >= 1) phase = 'bake';
+  }
+  if (phase === 'bake') {
+    if (!world) world = next;
+    bakeStep(next, bakeAt++);
+    if (bakeAt >= STEPS) { arriveAt(next); phase = still ? 'idle' : 'in'; phaseT = 0; }
+  } else if (phase === 'in') {
+    phaseT += dt / 1.7;
+    if (still || phaseT >= 1) { phase = 'idle'; phaseT = 1; dirty = true; }
+  }
+
+  if (!still) {
+    time += dt;
+    if (!pointers.size) { // keep turning after a drag, slowing down
+      const slow = Math.exp(-dt * 2.6);
+      move(cam.vYaw * dt, cam.vPitch * dt);
+      cam.vYaw *= slow; cam.vPitch *= slow;
+    }
+  }
+  const gap = cam.goal - cam.dist;
+  if (Math.abs(gap) > .001) { cam.dist = still ? cam.goal : cam.dist + gap * (1 - Math.exp(-dt * 9)); dirty = true; }
+
+  if (!still) adapt(ms);
+  if (!still || phase !== 'bake') { // with reduced motion, the old picture stays up while baking
+    fit();
+    if (world && (!still || dirty)) { draw(canvas.width, canvas.height); dirty = false; }
+  }
+  wake();
+}
+function wake() {
+  if (raf || lost || document.hidden || !gl) return;
+  if (calm.matches && !dirty && phase === 'idle') return;
+  raf = requestAnimationFrame(frame);
+}
+function sleep() { cancelAnimationFrame(raf); raf = 0; }
+const refresh = () => { dirty = true; wake(); };
+
+/* ---------- Arriving at a world ---------- */
+const card = $('card');
+function describe(w) {
+  const bits = [KINDS[w.kind].toLowerCase()];
+  if (w.ring[2]) bits.push('with rings');
+  bits.push(w.moons.length ? `${w.moons.length} moon${w.moons.length > 1 ? 's' : ''}` : 'no moons');
+  return `Planet ${w.name}: ${bits.join(', ')}. Drag or use the arrow keys to turn it, plus and minus to zoom.`;
+}
+function arriveAt(w) {
+  world = w; ready = true;
+  cam.yaw = w.yaw; cam.pitch = w.pitch; cam.dist = cam.goal = w.dist; stopTurning();
+  document.documentElement.style.setProperty('--accent', w.accent);
+  $('kind').textContent = KINDS[w.kind] + (w.ring[2] ? ' with rings' : '');
+  $('name').textContent = w.name; $('name').className = w.name.length > 12 ? 'long' : '';
+  $('note').textContent = w.note;
+  const degrees = String(w.temp).replace('-', '\u2212') + ' °C';
+  $('stats').replaceChildren(...[['Day', `${w.day.toFixed(0)} hours`], ['Gravity', `${w.grav.toFixed(1)} g`], ['Temp', degrees], ['Moons', w.moons.length]].map(([k, v]) => {
+    const row = document.createElement('div'), dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = k; dd.textContent = v; row.append(dt, dd);
+    return row;
+  }));
+  document.title = `${w.name} · Word Worlds`; canvas.setAttribute('aria-label', describe(w));
+  card.classList.remove('away'); tune(w); resetPerf(); refresh();
+}
+function remember(name) { // put the word in the address bar and history
+  try {
+    const hash = '#' + encodeURIComponent(name);
+    if (location.hash !== hash) history.pushState(null, '', hash);
+  } catch { /* sandboxed page */ }
+}
+function visit(raw, addToHistory = true) {
+  const name = tidy(raw); if (!name) return false;
+  if (next && next.name === name && phase !== 'idle') return true;
+  next = makeWorld(name); card.classList.add('away');
+  if (addToHistory) remember(name);
+  bakeAt = 0;
+  if (phase === 'idle' || phase === 'in') {
+    phaseT = phase === 'in' ? 1 - phaseT : 0; // interrupted while arriving: leave from where it is
+    phase = calm.matches || !world ? 'bake' : 'out';
+  }
+  wake(); return true;
+}
+function fromUrl() { try { return tidy(decodeURIComponent(location.hash.slice(1))); } catch { return ''; } }
+
+/* ---------- Touch, mouse and keys ---------- */
+const pointers = new Map(); // fingers or mouse now down: id -> last position and time
+let pinch = 0; // last distance between two fingers
+function move(dyaw, dpitch) { cam.yaw += dyaw; cam.pitch = clamp(cam.pitch + dpitch, -1.45, 1.45); dirty = true; }
+function stopTurning() { cam.vYaw = cam.vPitch = 0; }
+function zoom(f) { cam.goal = clamp(cam.goal * f, 1.45, 14); refresh(); }
+const spread = () => { const [a, b] = [...pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y) || 1; };
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' && e.button) return;
+  try { canvas.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, t: e.timeStamp });
+  stopTurning(); canvas.classList.add('dragging');
+  if (document.activeElement === $('word')) $('word').blur();
+  if (pointers.size === 2) pinch = spread();
+});
+canvas.addEventListener('pointermove', (e) => {
+  const p = pointers.get(e.pointerId); if (!p || !world) return;
+  if (e.pointerType === 'mouse' && !e.buttons) return release(e);
+  const dx = e.clientX - p.x, dy = e.clientY - p.y, dt = Math.max(e.timeStamp - p.t, 1) / 1000;
+  p.x = e.clientX; p.y = e.clientY; p.t = e.timeStamp;
+  if (pointers.size === 2) { const now = spread(); zoom(pinch / now); pinch = now; return; }
+  if (pointers.size > 2) return;
+  // Turn more slowly up close, and undo the screen tilt so the planet follows the finger.
+  const speed = .0062 * clamp((cam.dist - 1) / 3, .12, 1.2), c = Math.cos(world.tilt), s = Math.sin(world.tilt);
+  const yaw = -(dx * c - dy * s) * speed, pitch = (dx * s + dy * c) * speed;
+  move(yaw, pitch);
+  cam.vYaw = cam.vYaw * .6 + (yaw / dt) * .4; cam.vPitch = cam.vPitch * .6 + (pitch / dt) * .4;
+  wake();
+});
+function release(e) {
+  const p = pointers.get(e.pointerId); if (!p) return;
+  pointers.delete(e.pointerId);
+  if (pointers.size === 2) pinch = spread();
+  if (pointers.size) return stopTurning();
+  canvas.classList.remove('dragging');
+  if (calm.matches || e.timeStamp - p.t > 90) stopTurning();
+  cam.vYaw = clamp(cam.vYaw, -6, 6); cam.vPitch = clamp(cam.vPitch, -4, 4);
+}
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(type, release);
+canvas.addEventListener('wheel', (e) => { e.preventDefault(); zoom(Math.exp(clamp(e.deltaY * (e.deltaMode ? 16 : 1), -120, 120) * (e.ctrlKey ? .008 : .0016))); }, { passive: false });
+canvas.addEventListener('dblclick', () => { if (world) { cam.goal = cam.goal < world.dist * .7 ? world.dist : 2; refresh(); } });
+canvas.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return; // leave browser shortcuts alone
+  const step = { ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, .1], ArrowDown: [0, -.1] }[e.key];
+  if (step) move(...step);
+  else if (e.key === '+' || e.key === '=') zoom(.85);
+  else if (e.key === '-') zoom(1.18);
+  else return;
+  e.preventDefault(); wake();
+});
+
+/* ---------- Sound: a slow chord that belongs to each world ---------- */
+let audio = null;
+const SCALES = [[0, 2, 4, 7, 9], [0, 2, 5, 7, 9], [0, 1, 4, 5, 7], [0, 2, 3, 7, 10], [0, 1, 3, 6, 7], [0, 4, 7, 9, 11], [0, 3, 5, 7, 10], [0, 2, 4, 6, 9]];
+function tune(w) {
+  if (!audio) return;
+  const { ctx, pads, filter } = audio, root = 98 * 2 ** ((w.seed % 9) / 12), s = SCALES[w.kind], t = ctx.currentTime;
+  [0, s[3], 12, 12 + s[2]].forEach((n, i) => pads[i].forEach((o, d) => o.frequency.setTargetAtTime(root * 2 ** (n / 12) * (1 + (d ? .003 : -.003)), t, .8)));
+  filter.frequency.setTargetAtTime(w.kind === LAVA ? 420 : w.kind === ICE ? 1500 : 800, t, 1.5);
+  audio.root = root * 4; audio.scale = s;
+}
+function startAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return false;
+  const ctx = new AC(), out = ctx.createGain(), filter = ctx.createBiquadFilter(), delay = ctx.createDelay(2), back = ctx.createGain(), send = ctx.createGain();
+  out.gain.value = 0; out.connect(ctx.destination); filter.type = 'lowpass'; filter.frequency.value = 800; filter.connect(out); filter.connect(send); send.gain.value = .3;
+  delay.delayTime.value = .47; back.gain.value = .5; send.connect(delay); delay.connect(back); back.connect(delay); delay.connect(out);
+  const pads = [.16, .1, .07, .05].map((v, i) => [0, 1].map((d) => { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = i % 2 ? 'sine' : 'triangle'; g.gain.value = v; o.connect(g); g.connect(filter); o.start(); return o; }));
+  audio = { ctx, out, pads, filter, send, on: false, root: 440, scale: SCALES[0], timer: 0 };
+  if (world) tune(world);
+  return true;
+}
+function chime() {
+  if (!audio.on) return;
+  const { ctx, out, send, root, scale: s } = audio, o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime;
+  o.frequency.value = root * 2 ** ((s[Math.floor(Math.random() * s.length)] + 12 * Math.floor(Math.random() * 2)) / 12);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.05, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + 2.4);
+  o.connect(g); g.connect(out); g.connect(send); o.start(t); o.stop(t + 2.5);
+  audio.timer = setTimeout(chime, 700 + Math.random() * 2600);
+}
+$('sound').addEventListener('click', () => {
+  if (!audio && !startAudio()) return toast('This browser cannot play sound.');
+  audio.on = !audio.on; $('sound').setAttribute('aria-pressed', audio.on); clearTimeout(audio.timer); clearTimeout(audio.rest);
+  if (audio.on) { audio.ctx.resume(); chime(); } else audio.rest = setTimeout(() => audio.ctx.suspend(), 1200);
+  audio.out.gain.setTargetAtTime(audio.on ? .55 : 0, audio.ctx.currentTime, audio.on ? .8 : .15);
+});
+
+/* ---------- Buttons ---------- */
+let toastTimer;
+function toast(text) { const t = $('toast'); t.textContent = text; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 2600); }
+$('form').addEventListener('submit', (e) => { e.preventDefault(); const i = $('word'); if (visit(i.value)) { i.value = ''; i.blur(); } else { toast('Type a word first.'); i.focus(); } });
+const WORDS = 'Aurora Velvet Thunder Marmalade Whisper Cobalt Saffron Lullaby Tempest Origami Juniper Nebula Paprika Solstice Bramble Mirage Tangerine Echo Labyrinth Honey Zephyr Quartz Midnight Pickle Horizon Obsidian Clementine Riddle Avalanche Firefly Biscuit Monsoon Indigo Tornado Willow Comet Cinnamon Lagoon Mosaic Sparrow Eclipse Peppermint Voyage Harbor Dragon Snow Magic Jupiter Atlantis Sahara'.split(' ');
+$('random').addEventListener('click', () => { const now = (next || world || {}).name; let w; do w = WORDS[Math.floor(Math.random() * WORDS.length)]; while (w === now); visit(w); });
+
+// Open the system share sheet. True if that settled it (shared or cancelled), false to fall back.
+async function shareSheet(data) {
+  try { await navigator.share(data); return true; } catch (e) { return e.name === 'AbortError'; }
+}
+$('share').addEventListener('click', async () => {
+  if (!ready) return toast('Wait for the planet to arrive, then try again.');
+  const url = location.href.split('#')[0] + '#' + encodeURIComponent(world.name), text = `I turned "${world.name}" into a planet.`;
+  if (navigator.share && await shareSheet({ title: 'Word Worlds', text, url })) return;
+  try { await navigator.clipboard.writeText(url); toast('Link copied.'); } catch { toast(url); }
+});
+$('photo').addEventListener('click', () => {
+  if (!ready || lost || phase !== 'idle') return toast('Wait for the planet to arrive, then try again.');
+  // Draw larger than the screen, copy it straight away, then add the name.
+  const cw = canvas.clientWidth, ch = canvas.clientHeight, longest = Math.max(cw, ch);
+  const k = Math.min(2400 / longest, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) / longest), w = Math.round(cw * k), h = Math.round(ch * k);
+  const pic = document.createElement('canvas'), c = pic.getContext('2d'); pic.width = w; pic.height = h;
+  canvas.width = w; canvas.height = h; draw(w, h); c.drawImage(canvas, 0, 0);
+  fit(); draw(canvas.width, canvas.height);
+
+  const unit = Math.min(w, h), pad = unit * .06;
+  const nameFont = (px) => `500 ${px}px Futura, "Avenir Next", "Century Gothic", "Trebuchet MS", sans-serif`;
+  let size = unit * .1;
+  c.font = nameFont(size); size *= Math.min(1, (w - pad * 2) / c.measureText(world.name).width); c.font = nameFont(size);
+  c.shadowColor = 'rgba(0,0,0,.7)'; c.shadowBlur = unit * .02;
+  c.fillStyle = '#f4f1ea'; c.fillText(world.name, pad, h - pad);
+  c.font = `600 ${unit * .03}px "Avenir Next", "Segoe UI", Roboto, sans-serif`;
+  c.fillStyle = world.accent; c.fillText($('kind').textContent, pad, h - pad - size * 1.05);
+
+  const fileName = `${world.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') || 'world'}.png`;
+  pic.toBlob(async (blob) => {
+    if (!blob) return toast('The photo could not be saved.');
+    const files = [new File([blob], fileName, { type: 'image/png' })];
+    if (coarse && navigator.canShare && navigator.canShare({ files }) && await shareSheet({ files })) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = fileName;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    toast('Photo saved.');
+  }, 'image/png');
+});
+
+/* ---------- Lifecycle ---------- */
+function fail(text) { $('failText').textContent = text; $('fail').hidden = false; }
+$('reload').addEventListener('click', () => location.reload());
+let lostTimer;
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); lost = true; sleep(); lostTimer = setTimeout(() => fail('The graphics stopped. Reload to come back to this world.'), 5000); });
+canvas.addEventListener('webglcontextrestored', () => {
+  clearTimeout(lostTimer); $('fail').hidden = true; lost = false; last = 0;
+  try { initGL(); } catch (e) { console.error(e); return fail('This device could not draw the planet.'); }
+  next = next || world; phase = 'bake'; bakeAt = 0; wake();
+});
+document.addEventListener('visibilitychange', () => {
+  last = 0; resetPerf();
+  if (document.hidden) { sleep(); if (audio) { clearTimeout(audio.timer); audio.ctx.suspend(); } }
+  else { if (audio && audio.on) { audio.ctx.resume(); chime(); } refresh(); }
+});
+addEventListener('resize', refresh);
+addEventListener('popstate', () => visit(fromUrl() || 'Aurora', false));
+calm.addEventListener('change', () => { last = 0; refresh(); });
+
+try {
+  if (initGL()) visit(fromUrl() || 'Aurora', false);
+  else fail('This browser cannot draw 3D graphics (WebGL 2). Try a newer one.');
+} catch (e) { console.error(e); fail('This device could not draw the planet.'); }
+</script>
+</body>
+</html>
