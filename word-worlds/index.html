@@ -20,6 +20,8 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: #04050a; color: var(--ink); }
   body { font: 400 16px/1.45 "Avenir Next", Avenir, "Segoe UI", Roboto, system-ui, sans-serif; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; outline: none; }
+  #flat { pointer-events: none; }
+  .soft form, .soft button { -webkit-backdrop-filter: none; backdrop-filter: none; } /* blur is slow without a graphics chip */
   canvas.dragging { cursor: grabbing; }
   canvas:focus-visible { box-shadow: inset 0 0 0 3px var(--accent); }
 
@@ -82,6 +84,7 @@
 </head>
 <body>
 <canvas id="view" tabindex="0" role="application" aria-label="A planet"></canvas>
+<canvas id="flat" aria-hidden="true" hidden></canvas>
 
 <div class="hud">
   <section class="card away" id="card" aria-live="polite">
@@ -611,6 +614,319 @@ function bakeStep(w, i) {
   if (i === STEPS - 1) for (const t of tex) { gl.bindTexture(gl.TEXTURE_CUBE_MAP, t); gl.generateMipmap(gl.TEXTURE_CUBE_MAP); }
 }
 
+/* ---------- Backup renderer: no graphics chip needed ----------
+   Used when WebGL 2 is missing or breaks. It follows the shaders above in plain JavaScript,
+   simplified for speed: terrain goes into a flat map, then a small picture is shaded per frame. */
+const flat = $('flat');
+const step = (a, b, x) => { const t = x <= a ? 0 : x >= b ? 1 : (x - a) / (b - a); return t * t * (3 - 2 * t); };
+const mix = (a, b, t) => a + (b - a) * t;
+
+let seedX = 0, seedY = 0, seedZ = 0, hx = 0, hy = 0, hz = 0;
+function setSeed(s) { seedX = s | 0; seedY = s >>> 7; seedZ = s >>> 13; }
+function hash(x, y, z) { // same pcg3d as the shader; leaves three values from 0 to 1 in hx, hy, hz
+  let a = (Math.imul(x + seedX, 1664525) + 1013904223) | 0, b = (Math.imul(y + seedY, 1664525) + 1013904223) | 0, c = (Math.imul(z + seedZ, 1664525) + 1013904223) | 0;
+  a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  a ^= a >>> 16; b ^= b >>> 16; c ^= c >>> 16;
+  a = (a + Math.imul(b, c)) | 0; b = (b + Math.imul(c, a)) | 0; c = (c + Math.imul(a, b)) | 0;
+  hx = (a >>> 8) / 16777216; hy = (b >>> 8) / 16777216; hz = (c >>> 8) / 16777216;
+}
+function corner(x, y, z, fx, fy, fz) { hash(x, y, z); return (hx * 2 - 1) * fx + (hy * 2 - 1) * fy + (hz * 2 - 1) * fz; }
+function noise(x, y, z) {
+  const X = Math.floor(x), Y = Math.floor(y), Z = Math.floor(z), a = x - X, b = y - Y, c = z - Z;
+  const u = a * a * a * (a * (a * 6 - 15) + 10), v = b * b * b * (b * (b * 6 - 15) + 10), w = c * c * c * (c * (c * 6 - 15) + 10);
+  return mix(mix(mix(corner(X, Y, Z, a, b, c), corner(X + 1, Y, Z, a - 1, b, c), u), mix(corner(X, Y + 1, Z, a, b - 1, c), corner(X + 1, Y + 1, Z, a - 1, b - 1, c), u), v),
+    mix(mix(corner(X, Y, Z + 1, a, b, c - 1), corner(X + 1, Y, Z + 1, a - 1, b, c - 1), u), mix(corner(X, Y + 1, Z + 1, a, b - 1, c - 1), corner(X + 1, Y + 1, Z + 1, a - 1, b - 1, c - 1), u), v), w);
+}
+function fbm(x, y, z, n) {
+  let s = 0, a = .5;
+  for (; n--; a *= .5) { s += a * noise(x, y, z); x = x * 2.03 + 17.3; y = y * 2.03 + 17.3; z = z * 2.03 + 17.3; }
+  return s;
+}
+function ridged(x, y, z, n) {
+  let s = 0, a = .5, w = 1;
+  for (; n--; a *= .5) { let v = 1 - Math.abs(noise(x, y, z)) * 1.9; v *= v * w; w = clamp(v * 1.6, 0, 1); s += a * v; x = x * 2.07 + 9.1; y = y * 2.07 + 9.1; z = z * 2.07 + 9.1; }
+  return s;
+}
+function craters(x, y, z, dens) {
+  const X = Math.floor(x), Y = Math.floor(y), Z = Math.floor(z); let s = 0;
+  for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (let k = -1; k < 2; k++) {
+    hash(X + i + 91, Y + j + 91, Z + k + 91); if (hx > dens) continue;
+    const r = .22 + .5 * hy * hy, d = Math.hypot(X + i + .5 + (hz - .5) * .7 - x, Y + j + .5 + (hx - .5) * .7 - y, Z + k + .5 + (hy - .5) * .7 - z) / r;
+    if (d < 1.5) s += r * (d < 1 ? mix(-.9, .55, step(.35, 1, d)) : .55 * (1 - step(1, 1.5, d)));
+  }
+  return s;
+}
+
+const MAP_W = 768, MAP_H = 384, CH = 9; // channels: red, green, blue, slope x, y, z, water, glow, cloud
+let map = null, heights = null;
+function terrainAt(w, x, y, z) {
+  const f = w.freq, a = x * f, b = y * f, c = z * f, k = w.warp;
+  const X = a + fbm(a + 3.1, b + 3.1, c + 3.1, 3) * k, Y = b + fbm(a + 41.7, b + 41.7, c + 41.7, 3) * k, Z = c + fbm(a + 83.3, b + 83.3, c + 83.3, 3) * k;
+  let h = fbm(X, Y, Z, 6) * 1.7;
+  if (w.kind === BARREN) return h * .25 + craters(x * 2.6, y * 2.6, z * 2.6, .5) * .34 + craters(x * 6, y * 6, z * 6, .55) * .15 + craters(x * 15, y * 15, z * 15, .6) * .06;
+  const m = ridged(X * 2.2 + 5, Y * 2.2 + 5, Z * 2.2 + 5, 5);
+  if (w.kind === DESERT) h += Math.sin((Y + fbm(X * 1.6 + 3.1, Y * 1.6 + 3.1, Z * 1.6 + 3.1, 3) * 1.4) * 34) * .02;
+  return h + m * w.mount * step(-.12, .3, h - w.sea) - w.sea;
+}
+const tint = [0, 0, 0];
+function toward(c, t) { for (let i = 0; i < 3; i++) tint[i] += (c[i] - tint[i]) * t; }
+function gasTexel(w, x, y, z, at) {
+  const storms = w.storms || (w.storms = [0, 1, 2, 3].map((i) => {
+    hash(i, 7, 3); const la = (hx - .5) * 1.5, lo = hy * 6.2832;
+    return { x: Math.cos(la) * Math.cos(lo), y: Math.sin(la), z: Math.cos(la) * Math.sin(lo), size: .07 + .17 * hz * hz, on: hz >= .25 };
+  }));
+  let X = x, Y = y, Z = z, storm = 0;
+  for (const s of storms) {
+    const dx = X - s.x, dy = Y - s.y, dz = Z - s.z, d = Math.hypot(dx, dy * 1.7, dz) / s.size, a = Math.exp(-d * d) * 5, c = Math.cos(a), n = Math.sin(a);
+    X = s.x + dx * c + (s.y * dz - s.z * dy) * n; Y = s.y + dy * c + (s.z * dx - s.x * dz) * n; Z = s.z + dz * c + (s.x * dy - s.y * dx) * n;
+    if (s.on) storm = Math.max(storm, Math.exp(-d * d * 1.3));
+  }
+  const a = X * 2.2, b = Y * 5, c = Z * 2.2, wx = fbm(a + 3.1, b + 3.1, c + 3.1, 3), wy = fbm(a + 41.7, b + 41.7, c + 41.7, 3), wz = fbm(a + 83.3, b + 83.3, c + 83.3, 3), lat = Y + wx * .1 * w.warp;
+  const band = clamp(.5 + fbm(lat * w.freq * 3.2, 0, 4, 4) * 1.5 + fbm(X * 4 + wx * 3, Y * 26 + wy * 3, Z * 4 + wz * 3, 4) * .5, 0, 1);
+  const fine = clamp(.5 + fbm(X * 9 + wx * 5, Y * 40 + wy * 5, Z * 9 + wz * 5, 4), 0, 1), wide = clamp(.5 + fbm(lat * w.freq * 1.7, 9, 1, 3) * 1.6, 0, 1), col = w.col;
+  tint[0] = col[0][0]; tint[1] = col[0][1]; tint[2] = col[0][2];
+  toward(col[1], step(.18, .5, band)); toward(col[2], step(.45, .8, band)); toward(col[3], step(.55, .85, wide) * .7);
+  for (let i = 0; i < 3; i++) tint[i] *= .78 + .44 * fine;
+  toward(col[4], step(.2, .85, storm) * .85); toward(col[5], step(.72, .98, Math.abs(y)) * .6);
+  map.set(tint, at); map.fill(0, at + 3, at + CH);
+}
+const SNOW = [.86, .91, .96];
+function landTexel(w, x, y, z, h, at) {
+  const f = w.freq, kind = w.kind, col = w.col, up = Math.max(h, 0), liquid = kind <= OCEAN || kind === GLOW;
+  const m = clamp(.5 + fbm(x * f * 1.4 + 31, y * f * 1.4 + 31, z * f * 1.4 + 31, 4) * 1.3, 0, 1);
+  const a = x * 1.6 + 60, b = y * 2.4 + 60, c = z * 1.6 + 60, wx = fbm(a + 3.1, b + 3.1, c + 3.1, 3), wy = fbm(a + 41.7, b + 41.7, c + 41.7, 3), wz = fbm(a + 83.3, b + 83.3, c + 83.3, 3);
+  const cloud = w.cloud > 0 ? clamp(.5 + fbm(x * 2 + wx * 2.1, y * 3.4 + wy * 2.1, z * 2 + wz * 2.1, 6) * 1.35, 0, 1) : 0;
+  let crack = 0;
+  if (kind >= ICE && kind !== BARREN) {
+    const q = f * 2.3, s = f * 6.1;
+    crack = clamp(1 - Math.abs(noise(x * q + wx * 1.2, y * q + wy * 1.2, z * q + wz * 1.2)) * 3.2, 0, 1) ** 3 + .6 * clamp(1 - Math.abs(noise(x * s + wx * 2, y * s + wy * 2, z * s + wz * 2)) * 3, 0, 1) ** 4;
+    crack = Math.min(crack, 1);
+  }
+  let sea = liquid ? 1 - step(-.006, .006, h) : 0, glow = 0;
+  const start = liquid ? col[3] : col[0]; tint[0] = start[0]; tint[1] = start[1]; tint[2] = start[2];
+  if (kind === LAVA) { toward(col[1], step(-.3, .35, h)); toward(col[2], step(.3, .7, h)); }
+  else if (!liquid) { toward(col[1], step(-.35, .05, h)); toward(col[2], step(0, .4, h)); toward(col[3], step(.42, .72, m) * .6); if (kind === ICE) toward(col[4], step(.35, .95, crack) * .75); }
+  else {
+    toward(col[4], step(.26, .5, m)); const shore = 1 - step(0, .03, h); toward(col[2], shore); toward(col[5], step(.3, .62, up + (.5 - m) * .15));
+    const deep = step(0, .22, -h); toward([0, 1, 2].map((i) => mix(col[1][i], col[0][i], deep)), sea);
+  }
+  for (let i = 0; i < 3; i++) tint[i] *= .9 + .2 * step(.3, .7, m) * (1 - sea);
+  const frost = step(w.ice - .03, w.ice + .05, Math.abs(y) + up * .45 + (m - .5) * .22); toward(SNOW, frost); sea *= 1 - frost;
+  if (kind === LAVA) glow = (crack ** 1.6 * 2.6 + .55 * (1 - step(-.5, -.12, h))) * (.35 + .65 * (1 - step(-.1, .35, h)));
+  else if (w.life > 0) {
+    const land = liquid ? step(0, .02, h) * (1 - step(.3, .45, h)) : 1;
+    const city = land > 0 ? step(.02, .3, fbm(x * 5.5 + 71, y * 5.5 + 71, z * 5.5 + 71, 4)) * step(0, .22, noise(x * 26 + 5, y * 26 + 5, z * 26 + 5) + .12) : 0;
+    hash(Math.floor(x * 150), Math.floor(y * 150), Math.floor(z * 150));
+    glow = (kind === GLOW ? crack ** 1.4 * .8 : city * (.06 + (hx < .4 ? hy * 1.5 : 0))) * land * (1 - frost) * w.life * 1.7;
+  }
+  map.set(tint, at); map[at + 6] = sea; map[at + 7] = glow; map[at + 8] = cloud;
+}
+// First pass: heights, one row at a time. Second pass: colours and slopes from those heights.
+function softBake(w, i) {
+  if (!map) { map = new Float32Array(MAP_W * MAP_H * CH); heights = new Float32Array(MAP_W * MAP_H); }
+  if (i === 0) setSeed(w.seed);
+  const row = i % MAP_H, lat = ((row + .5) / MAP_H - .5) * Math.PI, cl = Math.cos(lat), y = Math.sin(lat), first = i < MAP_H, gas = w.kind === GAS;
+  if (first && gas) return;
+  const above = Math.min(row + 1, MAP_H - 1), below = Math.max(row - 1, 0), bump = .13 * (w.kind === BARREN ? 1.5 : 1.25), d = Math.PI / MAP_H * 2;
+  for (let c = 0; c < MAP_W; c++) {
+    const lon = ((c + .5) / MAP_W - .5) * 2 * Math.PI, cx = Math.cos(lon), cz = Math.sin(lon), x = cl * cx, z = cl * cz, at = (row * MAP_W + c) * CH;
+    if (first) { heights[row * MAP_W + c] = terrainAt(w, x, y, z); continue; }
+    if (gas) { gasTexel(w, x, y, z, at); continue; }
+    landTexel(w, x, y, z, heights[row * MAP_W + c], at);
+    const east = (heights[row * MAP_W + (c + 1) % MAP_W] - heights[row * MAP_W + (c + MAP_W - 1) % MAP_W]) / d / Math.max(cl, .12) * bump;
+    const north = (heights[above * MAP_W + c] - heights[below * MAP_W + c]) / d * bump, dry = 1 - map[at + 6];
+    map[at + 3] = (east * cz + north * y * cx) * dry; map[at + 4] = -north * cl * dry; map[at + 5] = (-east * cx + north * y * cz) * dry;
+  }
+  if (i === MAP_H * 2 - 1) softPrepare(w);
+}
+
+// Look-up tables: finished screen colours, ring bands, and sunlight by height of the sun.
+const TONE = new Uint8ClampedArray(4096);
+for (let i = 0; i < 4096; i++) { const c = i / 1024 * .92; TONE[i] = 255 * clamp(c * (2.51 * c + .03) / (c * (2.43 * c + .59) + .14), 0, 1) ** (1 / 2.2); }
+const tone = (c) => TONE[c <= 0 ? 0 : c >= 3.999 ? 4095 : (c * 1024) | 0];
+const RINGS = 1024, sunTable = new Float32Array(257 * 3), ringTable = new Float32Array(RINGS * 4);
+let stars = [];
+function softPrepare(w) {
+  for (let i = 0; i <= 256; i++) {
+    const mu = i / 128 - 1;
+    [[1.55, .125], [1.5, .3], [1.42, .5]].forEach(([c, k], n) => { sunTable[i * 3 + n] = c * (w.air ? Math.exp(-(k + w.airCol[n] * .2) * w.air * .2 / (Math.max(mu, 0) + .12)) : 1); });
+  }
+  hash(5, 5, 5); const gap = .3 + .45 * hx, [inner, outer, solid] = w.ring;
+  if (solid) for (let i = 0; i < RINGS; i++) {
+    const x = (i + .5) / RINGS, r = inner + x * (outer - inner); let d = .62, f = 7, a = .75;
+    for (let n = 0; n < 5; n++) { d += a * noise(r * f, 2.5, 8.5); f *= 2.3; a *= .72; }
+    d *= step(0, .06, x) * (1 - step(.93, 1, x)) * (1 - .93 * (1 - step(.02, .035, Math.abs(x - gap))));
+    const t = clamp(.5 + 1.1 * noise(r * 5, 1.5, 3.5), 0, 1);
+    for (let n = 0; n < 3; n++) ringTable[i * 4 + n] = mix(w.ringCol[n], w.ringCol2[n], t);
+    ringTable[i * 4 + 3] = clamp(d, 0, 1) * solid;
+  }
+  const r = rng(w.seed ^ 0x5bd1e995);
+  stars = Array.from({ length: 2600 }, () => {
+    const y = r() * 2 - 1, a = r() * 6.2832, s = Math.sqrt(1 - y * y), bright = r() ** 5;
+    return { x: s * Math.cos(a), y, z: s * Math.sin(a), size: .8 + bright * 1.5, light: .3 + bright * .7, warm: r() < .5 };
+  });
+}
+function glowSprite(rgb, power) {
+  const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = c.height = 128;
+  const f = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  for (let i = 0; i <= 10; i++) f.addColorStop(i / 10, `rgba(${rgb}, ${(1 - i / 10) ** power})`);
+  g.fillStyle = f; g.fillRect(0, 0, 128, 128); return c;
+}
+const sprite = document.createElement('canvas'), spritePen = sprite.getContext('2d');
+let image = null, sunSprite = null, budget = 90000; // budget: planet pixels shaded per frame
+// Shade a rectangle of the view into the sprite canvas, then stretch it into place.
+function paint(pen, x0, y0, bw, bh, q, shade) {
+  const w = Math.max(1, Math.round(bw * q)), h = Math.max(1, Math.round(bh * q));
+  if (!image || image.width !== w || image.height !== h) image = new ImageData(w, h);
+  if (sprite.width < w || sprite.height < h) { sprite.width = Math.max(w, sprite.width); sprite.height = Math.max(h, sprite.height); }
+  shade(image.data, w, h, bw / w, bh / h);
+  spritePen.putImageData(image, 0, 0);
+  pen.imageSmoothingEnabled = true; pen.drawImage(sprite, .5, .5, Math.max(w - 1, 1), Math.max(h - 1, 1), x0, y0, bw, bh);
+}
+function softDraw(w, h, pixels = budget) {
+  const W = world, pen = flat.getContext('2d'), { away, hyper } = transition(), mn = Math.min(w, h), [shX, shY] = layout(w, h), TAN = .36;
+  // Work in the planet's own frame, so its spin turns the camera, sun and moons instead.
+  const spin = time * W.spin, cs = Math.cos(spin), sn = Math.sin(spin), turn = (v) => [cs * v[0] - sn * v[2], v[1], sn * v[0] + cs * v[2]];
+  const cm = cameraMatrix(W.tilt), R = turn(cm.slice(0, 3)), U = turn(cm.slice(3, 6)), B = turn(cm.slice(6, 9)), dist = cam.dist + away;
+  const sunW = sunDirection(W), [sx, sy, sz] = turn(sunW), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const ox = B[0] * dist, oy = B[1] * dist, oz = B[2] * dist;
+  const place = (v) => { const d = -dot(v, B); return d > 0 ? [w / 2 + (dot(v, R) / d / TAN + shX) * mn / 2, h / 2 - (dot(v, U) / d / TAN + shY) * mn / 2, d] : null; };
+
+  // Sky: stars stay put while the planet spins, so undo its rotation for them.
+  pen.globalAlpha = 1; pen.globalCompositeOperation = 'source-over'; pen.fillStyle = '#04050a'; pen.fillRect(0, 0, w, h);
+  const unit = Math.max(1, mn / 700);
+  for (const s of stars) {
+    const p = place(turn([s.x, s.y, s.z])); if (!p || p[0] < 0 || p[1] < 0 || p[0] > w || p[1] > h) continue;
+    pen.globalAlpha = s.light; pen.fillStyle = s.warm ? '#ffe2c4' : '#d3e2ff'; const z = s.size * unit; pen.fillRect(p[0] - z / 2, p[1] - z / 2, z, z);
+  }
+  pen.globalAlpha = 1; pen.globalCompositeOperation = 'lighter';
+  const sun = place([sx, sy, sz]);
+  if (sun) { sunSprite = sunSprite || glowSprite('255, 240, 215', 4); const z = mn * 1.5; pen.drawImage(sunSprite, sun[0] - z / 2, sun[1] - z / 2, z, z); }
+  pen.globalCompositeOperation = 'source-over';
+
+  const moons = W.moons.map((m) => { const at = turn(moonPosition(m)), v = [at[0] - ox, at[1] - oy, at[2] - oz]; return { m, at, p: place(v) }; }).filter((o) => o.p && o.p[2] > .2).sort((a, b) => b.p[2] - a.p[2]);
+  const drawMoon = ({ m, at, p }) => {
+    const r = m.size / p[2] / TAN * mn / 2; if (r < .3 || p[0] < -r || p[1] < -r || p[0] > w + r || p[1] > h + r) return;
+    const along = at[0] * sx + at[1] * sy + at[2] * sz, shade = along > 0 ? 1 : step(.95, 1.05, Math.sqrt(Math.max(dot(at, at) - along * along, 0))), k = 1 / r;
+    const L = [dot([sx, sy, sz], R), dot([sx, sy, sz], U), dot([sx, sy, sz], B)], seed = m.at * 9;
+    paint(pen, p[0] - r - 1, p[1] - r - 1, r * 2 + 2, r * 2 + 2, Math.min(1, 45 / r), (px, pw, ph, ex, ey) => {
+      for (let j = 0, o = 0; j < ph; j++) for (let i = 0; i < pw; i++, o += 4) {
+        const x = ((i + .5) * ex - r - 1) * k, y = -((j + .5) * ey - r - 1) * k, d = Math.hypot(x, y), z = Math.sqrt(Math.max(1 - d * d, 0));
+        const a = noise(x * 3 + seed, y * 3, z * 3) + .5 * noise(x * 7 + seed, y * 7, z * 7), l = step(-.03, .9, x * L[0] + y * L[1] + z * L[2] + a * .15) * 1.5 * shade + .006, t = (.75 + .6 * a) * l;
+        px[o] = tone(m.col[0] * t); px[o + 1] = tone(m.col[1] * t); px[o + 2] = tone(m.col[2] * t); px[o + 3] = 255 * clamp((1 - d) / (ex * k) + .5, 0, 1);
+      }
+    });
+  };
+  for (const o of moons) if (o.p[2] > dist) drawMoon(o);
+  drawPlanet();
+  for (const o of moons) if (o.p[2] <= dist) drawMoon(o);
+  if (hyper > .01) drawWarp();
+
+  function drawPlanet() {
+    const solid = W.ring[2], inner = W.ring[0], outer = W.ring[1], perR = RINGS / (outer - inner || 1), cx = w / 2 + shX * mn / 2, cy = h / 2 - shY * mn / 2;
+    const size = (r) => dist > r * 1.02 ? r / Math.sqrt(dist * dist - r * r) / TAN * mn / 2 : 1e6, disc = size(1.1), reach = Math.max(disc, solid ? size(outer) : 0) + 2;
+    const x0 = Math.max(0, Math.floor(cx - reach)), y0 = Math.max(0, Math.floor(cy - reach)), x1 = Math.min(w, Math.ceil(cx + reach)), y1 = Math.min(h, Math.ceil(cy + reach));
+    if (x1 <= x0 || y1 <= y0) return;
+    const seen = Math.max(1, (Math.min(w, cx + disc) - Math.max(0, cx - disc)) * (Math.min(h, cy + disc) - Math.max(0, cy - disc)));
+    paint(pen, x0, y0, x1 - x0, y1 - y0, Math.min(1, Math.sqrt(pixels / seen)), (px, pw, ph, ex, ey) => {
+      const kind = W.kind, gas = kind === GAS, lava = kind === LAVA, air = W.air, [ar, ag, ab] = W.airCol, [gr, gg, gb] = W.glow, [kr, kg, kb] = W.cloudCol;
+      const thr = 1 - W.cloud, drift = time * .008 / (2 * Math.PI) * MAP_W, C = dist * dist, pix = 2 * TAN / mn * ex, sunSide = oy * sy > 0 ? 1 : .42, m = map, wave = time * .3;
+      for (let j = 0, o = 0; j < ph; j++) {
+        const vy = -((((y0 + (j + .5) * ey) * 2 - h) / mn) + shY) * TAN;
+        for (let i = 0; i < pw; i++, o += 4) {
+          const vx = (((x0 + (i + .5) * ex) * 2 - w) / mn - shX) * TAN, len = 1 / Math.sqrt(vx * vx + vy * vy + 1);
+          const dx = (R[0] * vx + U[0] * vy - B[0]) * len, dy = (R[1] * vx + U[1] * vy - B[1]) * len, dz = (R[2] * vx + U[2] * vy - B[2]) * len;
+          const tc = -(ox * dx + oy * dy + oz * dz), b2 = Math.max(C - tc * tc, 0);
+          let r = 0, g = 0, b = 0, alpha = 0;
+          if (b2 < 1.21) {
+            const bd = Math.sqrt(b2), cov = clamp((1 - bd) / (pix * tc) + .5, 0, 1), t = tc - Math.sqrt(Math.max(1 - b2, 0));
+            let x = ox + dx * t, y = oy + dy * t, z = oz + dz * t; const inv = 1 / Math.sqrt(x * x + y * y + z * z); x *= inv; y *= inv; z *= inv;
+            const mu = x * sx + y * sy + z * sz;
+            if (cov > 0) {
+              const u = (Math.atan2(z, x) / (2 * Math.PI) + .5) * MAP_W - .5, v = clamp((Math.asin(clamp(y, -1, 1)) / Math.PI + .5) * MAP_H - .5, 0, MAP_H - 1.001);
+              const u0 = Math.floor(u), v0 = v | 0, fu = u - u0, fv = v - v0, a0 = (u0 + MAP_W) % MAP_W, a1 = (a0 + 1) % MAP_W, top = v0 * MAP_W, low = top + MAP_W;
+              const p0 = (top + a0) * CH, p1 = (top + a1) * CH, p2 = (low + a0) * CH, p3 = (low + a1) * CH, w0 = (1 - fu) * (1 - fv), w1 = fu * (1 - fv), w2 = (1 - fu) * fv, w3 = fu * fv;
+              const ndv = Math.max(-(x * dx + y * dy + z * dz), .08);
+              let shadow = 1;
+              if (solid && y * sy < 0) { const s = -y / sy, rr = Math.hypot(x + sx * s, z + sz * s); if (rr > inner && rr < outer) shadow = 1 - .8 * ringTable[(((rr - inner) * perR) | 0) * 4 + 3]; }
+              const si = ((clamp(mu, -1, 1) + 1) * 128 | 0) * 3, sr = sunTable[si] * shadow, sg = sunTable[si + 1] * shadow, sb = sunTable[si + 2] * shadow;
+              r = m[p0] * w0 + m[p1] * w1 + m[p2] * w2 + m[p3] * w3; g = m[p0 + 1] * w0 + m[p1 + 1] * w1 + m[p2 + 1] * w2 + m[p3 + 1] * w3; b = m[p0 + 2] * w0 + m[p1 + 2] * w1 + m[p2 + 2] * w2 + m[p3 + 2] * w3;
+              if (gas) { const l = step(-.06, 1, mu) * 1.12; r *= sr * l + .006; g *= sg * l + .006; b *= sb * l + .006; }
+              else {
+                let nx = x + m[p0 + 3] * w0 + m[p1 + 3] * w1 + m[p2 + 3] * w2 + m[p3 + 3] * w3, ny = y + m[p0 + 4] * w0 + m[p1 + 4] * w1 + m[p2 + 4] * w2 + m[p3 + 4] * w3, nz = z + m[p0 + 5] * w0 + m[p1 + 5] * w1 + m[p2 + 5] * w2 + m[p3 + 5] * w3;
+                const nl = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz); nx *= nl; ny *= nl; nz *= nl;
+                const day = step(-.1, .18, mu), sea = m[p0 + 6] * w0 + m[p1 + 6] * w1 + m[p2 + 6] * w2 + m[p3 + 6] * w3, l = clamp(nx * sx + ny * sy + nz * sz, 0, 1) * day, amb = air ? .012 : .004, sky = air ? .03 * day : 0;
+                let cloud = 0;
+                if (W.cloud > 0) {
+                  const cu = u + drift, c0 = Math.floor(cu), cf = cu - c0, e0 = (c0 + MAP_W) % MAP_W, e1 = (e0 + 1) % MAP_W;
+                  cloud = step(thr, thr + .3, (m[(top + e0) * CH + 8] * (1 - cf) + m[(top + e1) * CH + 8] * cf) * (1 - fv) + (m[(low + e0) * CH + 8] * (1 - cf) + m[(low + e1) * CH + 8] * cf) * fv) * .94;
+                }
+                r *= sr * l + amb + ar * sky; g *= sg * l + amb + ag * sky; b *= sb * l + amb + ab * sky;
+                if (sea > .1 && day > 0) {
+                  const ax = sx - dx, ay = sy - dy, az = sz - dz, nh = Math.max((nx * ax + ny * ay + nz * az) / Math.sqrt(ax * ax + ay * ay + az * az), 0);
+                  if (nh > .9) { const s = (Math.pow(nh, 300) * 1.8 + Math.pow(nh, 50) * .13) * sea * day; r += sr * s; g += sg * s; b += sb * s; }
+                }
+                const glow = m[p0 + 7] * w0 + m[p1 + 7] * w1 + m[p2 + 7] * w2 + m[p3 + 7] * w3;
+                if (glow > 0) { const s = glow * (lava ? 1 : 1 - step(-.16, .06, mu)); r += gr * s; g += gg * s; b += gb * s; }
+                if (cloud > 0) { const s = step(-.06, .75, mu) * (.8 + .25 * cloud); r += (kr * (sr * s + .004) - r) * cloud; g += (kg * (sg * s + .004) - g) * cloud; b += (kb * (sb * s + .004) - b) * cloud; }
+                if (W.aurora && mu < .15) {
+                  const lat = Math.abs(y), lon = u * .0082, band = step(.76, .82, lat + .02 * Math.sin(lon * 5 + wave)) * (1 - step(.84, .9, lat)), s = band * (.5 + .5 * Math.sin(lon * 31 + wave * 3) * Math.sin(lon * 13 - wave * 2)) * (1 - step(-.2, .15, mu)) * .7;
+                  r += mix(gr, .15, .7) * s; g += mix(gg, 1, .7) * s; b += mix(gb, .55, .7) * s;
+                }
+              }
+              if (air) { // blue haze, thicker towards the edge
+                const path = .026 * Math.min(1 / ndv, 9) * air * 6, light = step(-.18, .4, mu) * 1.15;
+                r = r * (1 - Math.min(ar * path * .4, .8)) + ar * path * light * .62; g = g * (1 - Math.min(ag * path * .4, .8)) + ag * path * light * .62; b = b * (1 - Math.min(ab * path * .4, .8)) + ab * path * light * .62;
+              }
+              alpha = cov;
+            }
+            if (cov < 1 && air) { // glow above the horizon
+              const s = Math.exp(-Math.max(bd - 1, 0) / .024) * step(-.25, .45, mu) * air * 1.5 * (1 - cov), a = Math.min(s, 1) * (1 - cov);
+              const total = alpha + a; if (total > 0) { r = (r * alpha + ar * s * a) / total; g = (g * alpha + ag * s * a) / total; b = (b * alpha + ab * s * a) / total; alpha = Math.min(total, 1); }
+            }
+          }
+          if (solid && Math.abs(dy) > 1e-4) {
+            const t = -oy / dy;
+            if (t > 0) {
+              const qx = ox + dx * t, qz = oz + dz * t, rr = Math.sqrt(qx * qx + qz * qz);
+              if (rr > inner && rr < outer) {
+                const at = (((rr - inner) * perR) | 0) * 4, a = ringTable[at + 3];
+                if (a > 0 && (t < tc || alpha < 1)) {
+                  const along = qx * sx + qz * sz, off = Math.sqrt(Math.max(rr * rr - along * along, 0)), soft = Math.min(.03 - .13 * along, .3), lit = (along > 0 ? 1 : step(1 - soft, 1 + soft, off)) * sunSide * 1.5 + .012;
+                  const lr = ringTable[at] * lit, lg = ringTable[at + 1] * lit, lb = ringTable[at + 2] * lit, total = alpha + a - alpha * a;
+                  const front = t < tc ? a / total : a * (1 - alpha) / total;
+                  r += (lr - r) * front; g += (lg - g) * front; b += (lb - b) * front; alpha = total;
+                }
+              }
+            }
+          }
+          px[o] = tone(r); px[o + 1] = tone(g); px[o + 2] = tone(b); px[o + 3] = alpha * 255;
+        }
+      }
+    });
+  }
+  function drawWarp() {
+    const r = rng(77), cx = w / 2 + shX * mn / 2, cy = h / 2 - shY * mn / 2, far = Math.hypot(w, h);
+    pen.fillStyle = '#04050a'; pen.globalAlpha = hyper * .92; pen.fillRect(0, 0, w, h); pen.globalAlpha = hyper; pen.strokeStyle = '#dfe9ff';
+    for (let i = 0; i < 130; i++) {
+      const a = r() * 6.2832, z = (r() + time * (.7 + r())) % 1, from = z * z * far, to = from * 1.18 + 6; pen.lineWidth = (.5 + z * 2.5) * unit;
+      pen.beginPath(); pen.moveTo(cx + Math.cos(a) * from, cy + Math.sin(a) * from); pen.lineTo(cx + Math.cos(a) * to, cy + Math.sin(a) * to); pen.stroke();
+    }
+    pen.globalAlpha = 1;
+  }
+}
+
+// The two ways of drawing. Both turn a world into maps in small steps, then draw frames from them.
+const chip = { surface: canvas, steps: STEPS, bake: bakeStep, draw, maxSize: () => gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) };
+const soft = { surface: flat, steps: MAP_H * 2, bake: softBake, draw: softDraw, maxSize: () => 2400 };
+let renderer = null;
+function useSoft() {
+  if (!flat.getContext('2d')) return fail('This browser could not draw the planet.');
+  renderer = soft; flat.hidden = false; document.documentElement.classList.add('soft'); lost = false; last = 0; scale = 1; resetPerf(); $('fail').hidden = true;
+  toast('Simple graphics mode: 3D graphics are off in this browser.');
+  if (next || world) { next = next || world; phase = 'bake'; bakeAt = 0; wake(); }
+}
+
 /* ---------- View state and drawing ---------- */
 let world = null, next = null, ready = false;
 let phase = 'idle', phaseT = 0, bakeAt = 0;
@@ -637,6 +953,8 @@ function cameraMatrix(roll) {
   const right = [cy, 0, -sy], up = [-sp * sy, cp, -sp * cy], back = [cp * sy, sp, cp * cy];
   return [...right.map((v, i) => v * cr + up[i] * sr), ...up.map((v, i) => v * cr - right[i] * sr), ...back];
 }
+function sunDirection(w) { const a = w.yaw + w.phase, n = Math.hypot(1, w.sunY); return [Math.sin(a) / n, w.sunY / n, Math.cos(a) / n]; }
+function moonPosition(m) { const a = m.at + time * m.speed; return [Math.cos(a) * m.d, Math.sin(a) * m.d * Math.sin(m.tilt), Math.sin(a) * m.d * Math.cos(m.tilt)]; }
 function draw(w, h) {
   const { away, hyper } = transition();
   gl.viewport(0, 0, w, h); gl.useProgram(sceneP.p);
@@ -647,11 +965,9 @@ function draw(w, h) {
   gl.uniformMatrix3fv(uniformAt(sceneP, 'uCam'), false, cameraMatrix(world.tilt));
   gl.uniformMatrix3fv(uniformAt(sceneP, 'uSpin'), false, [cs, 0, ss, 0, 1, 0, -ss, 0, cs]);
 
-  const sunYaw = world.yaw + world.phase, sunLen = Math.hypot(1, world.sunY);
   const moons = new Float32Array(12), moonCols = new Float32Array(9); // three moons at most; size 0 means none
   world.moons.forEach((m, i) => {
-    const a = m.at + time * m.speed;
-    moons.set([Math.cos(a) * m.d, Math.sin(a) * m.d * Math.sin(m.tilt), Math.sin(a) * m.d * Math.cos(m.tilt), m.size], i * 4);
+    moons.set([...moonPosition(m), m.size], i * 4);
     moonCols.set(m.col, i * 3);
   });
 
@@ -663,7 +979,7 @@ function draw(w, h) {
   });
   setAll(sceneP, 'uniform2fv', { uRes: [w, h], uShift: layout(w, h) });
   setAll(sceneP, 'uniform3fv', {
-    uSun: [Math.sin(sunYaw) / sunLen, world.sunY / sunLen, Math.cos(sunYaw) / sunLen],
+    uSun: sunDirection(world),
     uAir: world.airCol, uCloudCol: world.cloudCol, uGlow: world.glow, uCol: world.col.flat(),
     uRing: world.ring, uRingCol: world.ringCol, uRingCol2: world.ringCol2, uMoonCol: moonCols,
   });
@@ -671,8 +987,8 @@ function draw(w, h) {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 function fit() {
-  const d = Math.min(devicePixelRatio || 1, 2) * scale, w = Math.max(1, Math.round(canvas.clientWidth * d)), h = Math.max(1, Math.round(canvas.clientHeight * d));
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; dirty = true; }
+  const surface = renderer.surface, d = Math.min(devicePixelRatio || 1, renderer === soft ? 1 : 2) * scale, w = Math.max(1, Math.round(canvas.clientWidth * d)), h = Math.max(1, Math.round(canvas.clientHeight * d));
+  if (surface.width !== w || surface.height !== h) { surface.width = w; surface.height = h; dirty = true; }
 }
 
 // Drop resolution step by step while frames run slow. If three steps bring no real gain
@@ -681,8 +997,9 @@ const perf = { n: 0, sum: 0, start: 0, steps: 0, done: false };
 function resetPerf() { perf.n = perf.sum = perf.start = perf.steps = 0; perf.done = false; }
 function adapt(ms) {
   if (perf.done || phase !== 'idle' || ms > 400) return;
-  perf.sum += ms; if (++perf.n < 40) return;
+  perf.sum += ms; if (++perf.n < (renderer === soft ? 10 : 40)) return;
   const avg = perf.sum / perf.n; perf.n = perf.sum = 0;
+  if (renderer === soft) { budget = clamp(budget * (avg > 36 ? .7 : avg < 22 ? 1.2 : 1), 25000, 260000); return; }
   if (perf.steps === 3 && avg > perf.start * .85) { scale = 1; perf.done = true; return; }
   if (avg <= 21 || scale <= .45) return;
   perf.start = perf.start || avg; perf.steps++; scale = Math.max(.45, scale * .8);
@@ -699,8 +1016,9 @@ function frame(now) {
   }
   if (phase === 'bake') {
     if (!world) world = next;
-    bakeStep(next, bakeAt++);
-    if (bakeAt >= STEPS) { arriveAt(next); phase = still ? 'idle' : 'in'; phaseT = 0; }
+    const until = performance.now() + (still ? 60 : 40); // the backup has many tiny steps, so do a batch
+    do renderer.bake(next, bakeAt++); while (renderer === soft && bakeAt < soft.steps && performance.now() < until);
+    if (bakeAt >= renderer.steps) { arriveAt(next); phase = still ? 'idle' : 'in'; phaseT = 0; }
   } else if (phase === 'in') {
     phaseT += dt / 1.7;
     if (still || phaseT >= 1) { phase = 'idle'; phaseT = 1; dirty = true; }
@@ -720,12 +1038,12 @@ function frame(now) {
   if (!still) adapt(ms);
   if (!still || phase !== 'bake') { // with reduced motion, the old picture stays up while baking
     fit();
-    if (world && (!still || dirty)) { draw(canvas.width, canvas.height); dirty = false; }
+    if (world && (!still || dirty)) { renderer.draw(renderer.surface.width, renderer.surface.height); dirty = false; }
   }
   wake();
 }
 function wake() {
-  if (raf || lost || document.hidden || !gl) return;
+  if (raf || lost || document.hidden || !renderer) return;
   if (calm.matches && !dirty && phase === 'idle') return;
   raf = requestAnimationFrame(frame);
 }
@@ -890,10 +1208,11 @@ $('photo').addEventListener('click', () => {
   if (!ready || lost || phase !== 'idle') return toast('Wait for the planet to arrive, then try again.');
   // Draw larger than the screen, copy it straight away, then add the name.
   const cw = canvas.clientWidth, ch = canvas.clientHeight, longest = Math.max(cw, ch);
-  const k = Math.min(2400 / longest, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) / longest), w = Math.round(cw * k), h = Math.round(ch * k);
+  const k = Math.min(2400 / longest, renderer.maxSize() / longest), w = Math.round(cw * k), h = Math.round(ch * k);
   const pic = document.createElement('canvas'), c = pic.getContext('2d'); pic.width = w; pic.height = h;
-  canvas.width = w; canvas.height = h; draw(w, h); c.drawImage(canvas, 0, 0);
-  fit(); draw(canvas.width, canvas.height);
+  const { surface } = renderer;
+  surface.width = w; surface.height = h; renderer.draw(w, h, 1500000); c.drawImage(surface, 0, 0);
+  fit(); renderer.draw(surface.width, surface.height);
 
   const unit = Math.min(w, h), pad = unit * .06;
   const nameFont = (px) => `500 ${px}px Futura, "Avenir Next", "Century Gothic", "Trebuchet MS", sans-serif`;
@@ -921,10 +1240,11 @@ $('photo').addEventListener('click', () => {
 function fail(text) { $('failText').textContent = text; $('fail').hidden = false; }
 $('reload').addEventListener('click', () => location.reload());
 let lostTimer;
-canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); lost = true; sleep(); lostTimer = setTimeout(() => fail('The graphics stopped. Reload to come back to this world.'), 5000); });
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); lost = true; sleep(); lostTimer = setTimeout(useSoft, 3000); });
 canvas.addEventListener('webglcontextrestored', () => {
-  clearTimeout(lostTimer); $('fail').hidden = true; lost = false; last = 0;
-  try { initGL(); } catch (e) { console.error(e); return fail('This device could not draw the planet.'); }
+  if (renderer === soft) return; // already switched to the backup
+  clearTimeout(lostTimer); lost = false; last = 0;
+  try { initGL(); } catch (e) { console.error(e); return useSoft(); }
   next = next || world; phase = 'bake'; bakeAt = 0; wake();
 });
 document.addEventListener('visibilitychange', () => {
@@ -936,10 +1256,9 @@ addEventListener('resize', refresh);
 addEventListener('popstate', () => visit(fromUrl() || 'Aurora', false));
 calm.addEventListener('change', () => { last = 0; refresh(); });
 
-try {
-  if (initGL()) visit(fromUrl() || 'Aurora', false);
-  else fail('This browser cannot draw 3D graphics (WebGL 2). Try a newer one.');
-} catch (e) { console.error(e); fail('This device could not draw the planet.'); }
+try { if (initGL()) renderer = chip; } catch (e) { console.error(e); }
+if (!renderer) useSoft();
+if (renderer) visit(fromUrl() || 'Aurora', false);
 </script>
 </body>
 </html>
