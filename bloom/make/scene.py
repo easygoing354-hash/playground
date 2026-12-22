@@ -15,8 +15,7 @@ import bpy
 from mathutils import Vector
 
 FPS, SECONDS = 24, 24
-FRAMES = FPS * SECONDS
-HIT, RUN, OPEN, RELEASE = 3.6, 6.0, 12.0, 18.2  # drop lands, orb races off, flower opens, sparks fly
+HIT, RUN, RELEASE = 3.6, 6.0, 18.2  # drop lands, orb races off, sparks fly
 RINGS, SIZE = 30, 1.0
 HORIZON = (.022, .055, .095, 1)
 PETALS, SPARKS = 96, 170
@@ -106,7 +105,7 @@ def pillar(x, y, r, seed, t, trail):
             k = math.exp(-q * .36)
             if age < .5:
                 h = mix(h, min(h, .25), k * min(1, 2.4 * (1 - age / .5) + .3))
-            glow += .55 * math.exp(-q * .9) * math.exp(-max(age, 0) * 1.5) if age >= 0 else 0
+            glow += .55 * math.exp(-q * .9) * math.exp(-age * 1.5) if age >= 0 else 0
     return h, glow
 
 
@@ -120,7 +119,7 @@ def material(name, **inputs):
     return m, m.node_tree, b
 
 
-def mesh_object(name, verts, faces, mat, smooth_shade=False):
+def new_mesh(name, verts, faces, mat, smooth_shade=False):
     me = bpy.data.meshes.new(name)
     me.from_pydata(verts, [], faces)
     me.materials.append(mat)
@@ -145,7 +144,7 @@ def hex_mesh(mat):
     for i in range(len(rings) - 1):
         faces += [(i * 6 + k, i * 6 + (k + 1) % 6, i * 6 + 6 + (k + 1) % 6, i * 6 + 6 + k) for k in range(6)]
     faces.append(tuple((len(rings) - 1) * 6 + k for k in range(6)))
-    return mesh_object('pillar', verts, faces, mat)
+    return new_mesh('pillar', verts, faces, mat)
 
 
 def petal_mesh(mat):
@@ -163,7 +162,7 @@ def petal_mesh(mat):
         for i in range(nu):
             a = j * (nu + 1) + i
             faces.append((a, a + 1, a + nu + 2, a + nu + 1))
-    return mesh_object('petal', verts, faces, mat, True)
+    return new_mesh('petal', verts, faces, mat, True)
 
 
 def build(width, samples, threads):
@@ -250,7 +249,7 @@ def build(width, samples, threads):
             pillars.append((o, x, y, math.hypot(x, y), rnd.random()))
 
     # Orb and the light it gives off.
-    glow, nt, b = material('orb', Base_Color=(0, 0, 0, 1), Emission_Color=(1, .52, .20, 1), Emission_Strength=10)
+    glow, _, _ = material('orb', Base_Color=(0, 0, 0, 1), Emission_Color=(1, .52, .20, 1), Emission_Strength=10)
     bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=24, radius=.40)
     orb = bpy.context.object
     orb.data.materials.append(glow)
@@ -360,7 +359,7 @@ def pose(s, t):
 
     cam = s['cam']
     shake = .10 * math.exp(-max(t - HIT, 0) * 4) * (t >= HIT)
-    pos = Vector(path(CAM, t)) + Vector((math.sin(t * 61), math.cos(t * 53), math.sin(t * 47))) * shake
+    pos = eye + Vector((math.sin(t * 61), math.cos(t * 53), math.sin(t * 47))) * shake
     aim = Vector(path(AIM, t))
     if t < HIT:  # keep the falling drop in frame
         aim.z = .62 * orb.z + .52
