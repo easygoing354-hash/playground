@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloom</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 20px; padding: 20px;
+    background: #05080f; color: #e9e4dc; font: 16px/1.5 system-ui, sans-serif; }
+  video { display: block; width: min(1280px, 100vw - 40px, (100vh - 150px) * 16 / 9); min-width: min(280px, 100vw - 40px); height: auto; aspect-ratio: 16 / 9; background: #000; }
+  video:focus-visible { outline: 2px solid #ffb35c; outline-offset: 4px; }
+  h1 { margin: 0; font-size: 22px; font-weight: 600; text-align: center; }
+  p { margin: 4px 0 0; max-width: 60ch; color: #a7adb8; text-align: center; }
+</style>
+</head>
+<body>
+<video src="bloom.mp4" poster="poster.jpg" width="1280" height="720" controls playsinline preload="metadata" aria-labelledby="title" aria-describedby="about">
+  This browser cannot play the video. <a href="bloom.mp4">Open the file instead</a>.
+</video>
+<div>
+  <h1 id="title">Bloom</h1>
+  <p id="about">A drop of light lands on a dark metal field, races through a city that rises around it, and wakes a flower. 24 seconds, with music and no speech.</p>
+</div>
+</body>
+</html>
