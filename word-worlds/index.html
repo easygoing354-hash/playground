@@ -65,6 +65,7 @@
   @media (max-width: 640px) {
     .hud { gap: 14px; }
     .tools { flex: 1 1 100%; }
+    #full { display: none; } /* too heavy for many phones, and there is no room */
     .tools button { flex: 1; padding: 0 6px; }
     .note { font-size: .97rem; }
     dl { gap: 4px 14px; font-size: .84rem; }
@@ -100,6 +101,7 @@
     </form>
     <div class="tools">
       <button id="random" type="button">Surprise</button>
+      <button id="full" type="button" aria-pressed="false">Full 3D</button>
       <button id="sound" type="button" aria-pressed="false">Sound</button>
       <button id="photo" type="button">Photo</button>
       <button id="share" type="button">Share</button>
@@ -550,8 +552,8 @@ function makeWorld(raw) {
 const canvas = $('view');
 const coarse = matchMedia('(pointer: coarse)').matches;
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-let gl, bakeP, sceneP, tex, fbo, CUBE = coarse ? 512 : 1024;
-const SKY = 512;
+let gl, bakeP, sceneP, tex, fbo;
+const CUBE = 512, SKY = 256;
 
 function program(fragment) {
   const p = gl.createProgram();
@@ -583,14 +585,14 @@ function cube(size) {
   return t;
 }
 function initGL() {
-  gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+  gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false });
   if (!gl) return false;
   bakeP = program(BAKE); sceneP = program(SCENE); check(bakeP); check(sceneP);
   tex = [cube(CUBE), cube(CUBE), cube(SKY)]; fbo = gl.createFramebuffer();
   return true;
 }
 // Baking is split into tiles so no single frame stalls for long.
-const TILES = 2, TILES_PER_FACE = TILES * TILES, TERRAIN_STEPS = 6 * TILES_PER_FACE, STEPS = TERRAIN_STEPS + 6;
+const TILES = 4, TILES_PER_FACE = TILES * TILES, TERRAIN_STEPS = 6 * TILES_PER_FACE, STEPS = TERRAIN_STEPS + 6;
 function bakeStep(w, i) {
   const sky = i >= TERRAIN_STEPS, size = sky ? SKY : CUBE;
   const face = sky ? i - TERRAIN_STEPS : Math.floor(i / TILES_PER_FACE);
@@ -614,8 +616,8 @@ function bakeStep(w, i) {
   if (i === STEPS - 1) for (const t of tex) { gl.bindTexture(gl.TEXTURE_CUBE_MAP, t); gl.generateMipmap(gl.TEXTURE_CUBE_MAP); }
 }
 
-/* ---------- Backup renderer: no graphics chip needed ----------
-   Used when WebGL 2 is missing or breaks. It follows the shaders above in plain JavaScript,
+/* ---------- Gentle renderer: the default ----------
+   Runs on the processor and rests between frames, so it cannot overload the graphics chip. It follows the shaders above in plain JavaScript,
    simplified for speed: terrain goes into a flat map, then a small picture is shaded per frame. */
 const flat = $('flat');
 const step = (a, b, x) => { const t = x <= a ? 0 : x >= b ? 1 : (x - a) / (b - a); return t * t * (3 - 2 * t); };
@@ -657,7 +659,7 @@ function craters(x, y, z, dens) {
   return s;
 }
 
-const MAP_W = 768, MAP_H = 384, CH = 9; // channels: red, green, blue, slope x, y, z, water, glow, cloud
+const MAP_W = 512, MAP_H = 256, CH = 9; // channels: red, green, blue, slope x, y, z, water, glow, cloud
 let map = null, heights = null;
 function terrainAt(w, x, y, z) {
   const f = w.freq, a = x * f, b = y * f, c = z * f, k = w.warp;
@@ -763,7 +765,7 @@ function softPrepare(w) {
   const r = rng(w.seed ^ 0x5bd1e995);
   stars = Array.from({ length: 2600 }, () => {
     const y = r() * 2 - 1, a = r() * 6.2832, s = Math.sqrt(1 - y * y), bright = r() ** 5;
-    return { x: s * Math.cos(a), y, z: s * Math.sin(a), size: .8 + bright * 1.5, light: .3 + bright * .7, warm: r() < .5 };
+    return { at: [s * Math.cos(a), y, s * Math.sin(a)], size: .8 + bright * 1.5, light: .3 + bright * .7, warm: r() < .5 };
   });
 }
 function glowSprite(rgb, power) {
@@ -772,8 +774,9 @@ function glowSprite(rgb, power) {
   for (let i = 0; i <= 10; i++) f.addColorStop(i / 10, `rgba(${rgb}, ${(1 - i / 10) ** power})`);
   g.fillStyle = f; g.fillRect(0, 0, 128, 128); return c;
 }
-const sprite = document.createElement('canvas'), spritePen = sprite.getContext('2d');
-let image = null, sunSprite = null, budget = 90000; // budget: planet pixels shaded per frame
+const sprite = document.createElement('canvas'), spritePen = sprite.getContext('2d', { willReadFrequently: true });
+const skyCanvas = document.createElement('canvas'); let skyView = '';
+let image = null, sunSprite = null, budget = 30000; // budget: planet pixels shaded per frame
 // Shade a rectangle of the view into the sprite canvas, then stretch it into place.
 function paint(pen, x0, y0, bw, bh, q, shade) {
   const w = Math.max(1, Math.round(bw * q)), h = Math.max(1, Math.round(bh * q));
@@ -792,17 +795,9 @@ function softDraw(w, h, pixels = budget) {
   const ox = B[0] * dist, oy = B[1] * dist, oz = B[2] * dist;
   const place = (v) => { const d = -dot(v, B); return d > 0 ? [w / 2 + (dot(v, R) / d / TAN + shX) * mn / 2, h / 2 - (dot(v, U) / d / TAN + shY) * mn / 2, d] : null; };
 
-  // Sky: stars stay put while the planet spins, so undo its rotation for them.
-  pen.globalAlpha = 1; pen.globalCompositeOperation = 'source-over'; pen.fillStyle = '#04050a'; pen.fillRect(0, 0, w, h);
-  const unit = Math.max(1, mn / 700);
-  for (const s of stars) {
-    const p = place(turn([s.x, s.y, s.z])); if (!p || p[0] < 0 || p[1] < 0 || p[0] > w || p[1] > h) continue;
-    pen.globalAlpha = s.light; pen.fillStyle = s.warm ? '#ffe2c4' : '#d3e2ff'; const z = s.size * unit; pen.fillRect(p[0] - z / 2, p[1] - z / 2, z, z);
-  }
-  pen.globalAlpha = 1; pen.globalCompositeOperation = 'lighter';
-  const sun = place([sx, sy, sz]);
-  if (sun) { sunSprite = sunSprite || glowSprite('255, 240, 215', 4); const z = mn * 1.5; pen.drawImage(sunSprite, sun[0] - z / 2, sun[1] - z / 2, z, z); }
-  pen.globalCompositeOperation = 'source-over';
+  const view = [W.seed, w, h, cam.yaw, cam.pitch].join();
+  if (view !== skyView) { skyView = view; paintSky(); } // the sky only changes when the camera moves
+  pen.globalAlpha = 1; pen.drawImage(skyCanvas, 0, 0);
 
   const moons = W.moons.map((m) => { const at = turn(moonPosition(m)), v = [at[0] - ox, at[1] - oy, at[2] - oz]; return { m, at, p: place(v) }; }).filter((o) => o.p && o.p[2] > .2).sort((a, b) => b.p[2] - a.p[2]);
   const drawMoon = ({ m, at, p }) => {
@@ -822,6 +817,19 @@ function softDraw(w, h, pixels = budget) {
   for (const o of moons) if (o.p[2] <= dist) drawMoon(o);
   if (hyper > .01) drawWarp();
 
+  function paintSky() {
+    if (skyCanvas.width !== w || skyCanvas.height !== h) { skyCanvas.width = w; skyCanvas.height = h; }
+    const sky = skyCanvas.getContext('2d'), unit = Math.max(1, mn / 700);
+    const look = (v) => { const d = -(v[0] * cm[6] + v[1] * cm[7] + v[2] * cm[8]); return d > .3 ? [w / 2 + ((v[0] * cm[0] + v[1] * cm[1] + v[2] * cm[2]) / d / TAN + shX) * mn / 2, h / 2 - ((v[0] * cm[3] + v[1] * cm[4] + v[2] * cm[5]) / d / TAN + shY) * mn / 2] : null; };
+    sky.globalAlpha = 1; sky.globalCompositeOperation = 'source-over'; sky.fillStyle = '#04050a'; sky.fillRect(0, 0, w, h);
+    for (const s of stars) {
+      const p = look(s.at); if (!p || p[0] < 0 || p[1] < 0 || p[0] > w || p[1] > h) continue;
+      const z = s.size * unit; sky.globalAlpha = s.light; sky.fillStyle = s.warm ? '#ffe2c4' : '#d3e2ff'; sky.fillRect(p[0] - z / 2, p[1] - z / 2, z, z);
+    }
+    const sun = look(sunW); if (!sun) return;
+    sunSprite = sunSprite || glowSprite('255, 240, 215', 4); const z = mn * 1.5;
+    sky.globalAlpha = 1; sky.globalCompositeOperation = 'lighter'; sky.drawImage(sunSprite, sun[0] - z / 2, sun[1] - z / 2, z, z);
+  }
   function drawPlanet() {
     const solid = W.ring[2], inner = W.ring[0], outer = W.ring[1], perR = RINGS / (outer - inner || 1), cx = w / 2 + shX * mn / 2, cy = h / 2 - shY * mn / 2;
     const size = (r) => dist > r * 1.02 ? r / Math.sqrt(dist * dist - r * r) / TAN * mn / 2 : 1e6, disc = size(1.1), reach = Math.max(disc, solid ? size(outer) : 0) + 2;
@@ -870,7 +878,7 @@ function softDraw(w, h, pixels = budget) {
                 if (glow > 0) { const s = glow * (lava ? 1 : 1 - step(-.16, .06, mu)); r += gr * s; g += gg * s; b += gb * s; }
                 if (cloud > 0) { const s = step(-.06, .75, mu) * (.8 + .25 * cloud); r += (kr * (sr * s + .004) - r) * cloud; g += (kg * (sg * s + .004) - g) * cloud; b += (kb * (sb * s + .004) - b) * cloud; }
                 if (W.aurora && mu < .15) {
-                  const lat = Math.abs(y), lon = u * .0082, band = step(.76, .82, lat + .02 * Math.sin(lon * 5 + wave)) * (1 - step(.84, .9, lat)), s = band * (.5 + .5 * Math.sin(lon * 31 + wave * 3) * Math.sin(lon * 13 - wave * 2)) * (1 - step(-.2, .15, mu)) * .7;
+                  const lat = Math.abs(y), lon = u * 6.2832 / MAP_W, band = step(.76, .82, lat + .02 * Math.sin(lon * 5 + wave)) * (1 - step(.84, .9, lat)), s = band * (.5 + .5 * Math.sin(lon * 31 + wave * 3) * Math.sin(lon * 13 - wave * 2)) * (1 - step(-.2, .15, mu)) * .7;
                   r += mix(gr, .15, .7) * s; g += mix(gg, 1, .7) * s; b += mix(gb, .55, .7) * s;
                 }
               }
@@ -909,7 +917,7 @@ function softDraw(w, h, pixels = budget) {
     const r = rng(77), cx = w / 2 + shX * mn / 2, cy = h / 2 - shY * mn / 2, far = Math.hypot(w, h);
     pen.fillStyle = '#04050a'; pen.globalAlpha = hyper * .92; pen.fillRect(0, 0, w, h); pen.globalAlpha = hyper; pen.strokeStyle = '#dfe9ff';
     for (let i = 0; i < 130; i++) {
-      const a = r() * 6.2832, z = (r() + time * (.7 + r())) % 1, from = z * z * far, to = from * 1.18 + 6; pen.lineWidth = (.5 + z * 2.5) * unit;
+      const a = r() * 6.2832, z = (r() + time * (.7 + r())) % 1, from = z * z * far, to = from * 1.18 + 6; pen.lineWidth = (.5 + z * 2.5) * Math.max(1, mn / 700);
       pen.beginPath(); pen.moveTo(cx + Math.cos(a) * from, cy + Math.sin(a) * from); pen.lineTo(cx + Math.cos(a) * to, cy + Math.sin(a) * to); pen.stroke();
     }
     pen.globalAlpha = 1;
@@ -917,19 +925,28 @@ function softDraw(w, h, pixels = budget) {
 }
 
 // The two ways of drawing. Both turn a world into maps in small steps, then draw frames from them.
+// The gentle one is the default: full 3D can overload a weak graphics chip and freeze the whole
+// computer, so it only starts when someone presses the button.
 const chip = { surface: canvas, steps: STEPS, bake: bakeStep, draw, maxSize: () => gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) };
-const soft = { surface: flat, steps: MAP_H * 2, bake: softBake, draw: softDraw, maxSize: () => 2400 };
-let renderer = null;
-function useSoft() {
-  if (!flat.getContext('2d')) return fail('This browser could not draw the planet.');
-  renderer = soft; flat.hidden = false; document.documentElement.classList.add('soft'); lost = false; last = 0; scale = 1; resetPerf(); $('fail').hidden = true;
-  toast('Simple graphics mode: 3D graphics are off in this browser.');
+const soft = { surface: flat, steps: MAP_H * 2, bake: softBake, draw: softDraw, maxSize: () => 2000 };
+let renderer = null, warnedUntil = 0;
+function setRenderer(to) {
+  renderer = to; lost = false; last = 0; scale = to === chip ? .6 : 1; resetPerf();
+  flat.hidden = to === chip; document.documentElement.classList.toggle('soft', to === soft);
+  $('full').setAttribute('aria-pressed', to === chip);
   if (next || world) { next = next || world; phase = 'bake'; bakeAt = 0; wake(); }
 }
+$('full').addEventListener('click', () => {
+  if (renderer === chip) return setRenderer(soft);
+  if (performance.now() > warnedUntil) { warnedUntil = performance.now() + 6000; return toast('Full 3D can freeze weaker computers. Press again to start it.'); }
+  try { if (!gl || gl.isContextLost()) { if (!initGL()) return toast('Full 3D is not available in this browser.'); } setRenderer(chip); }
+  catch (e) { console.error(e); toast('Full 3D did not start, so this stays in gentle mode.'); }
+});
 
 /* ---------- View state and drawing ---------- */
 let world = null, next = null, ready = false;
 let phase = 'idle', phaseT = 0, bakeAt = 0;
+let work = 0; // milliseconds the last frame took
 let time = 0, last = 0, raf = 0, dirty = true, lost = false;
 const cam = { yaw: 0, pitch: .1, dist: 4.3, vYaw: 0, vPitch: 0, goal: 4.3 }; // vYaw, vPitch: spin left over from a drag; goal: distance being zoomed to
 let scale = 1;
@@ -987,26 +1004,25 @@ function draw(w, h) {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 function fit() {
-  const surface = renderer.surface, d = Math.min(devicePixelRatio || 1, renderer === soft ? 1 : 2) * scale, w = Math.max(1, Math.round(canvas.clientWidth * d)), h = Math.max(1, Math.round(canvas.clientHeight * d));
+  const surface = renderer.surface, d = Math.min(devicePixelRatio || 1, renderer === soft ? 1 : 1.5) * scale, w = Math.max(1, Math.round(canvas.clientWidth * d)), h = Math.max(1, Math.round(canvas.clientHeight * d));
   if (surface.width !== w || surface.height !== h) { surface.width = w; surface.height = h; dirty = true; }
 }
 
-// Drop resolution step by step while frames run slow. If three steps bring no real gain
-// (e.g. a 30 fps battery saver), go back to full sharpness until the next world.
-const perf = { n: 0, sum: 0, start: 0, steps: 0, done: false };
-function resetPerf() { perf.n = perf.sum = perf.start = perf.steps = 0; perf.done = false; }
+// Full 3D: drop resolution step by step while frames run slow.
+const perf = { n: 0, sum: 0 };
+function resetPerf() { perf.n = perf.sum = 0; }
 function adapt(ms) {
-  if (perf.done || phase !== 'idle' || ms > 400) return;
-  perf.sum += ms; if (++perf.n < (renderer === soft ? 10 : 40)) return;
-  const avg = perf.sum / perf.n; perf.n = perf.sum = 0;
-  if (renderer === soft) { budget = clamp(budget * (avg > 36 ? .7 : avg < 22 ? 1.2 : 1), 25000, 260000); return; }
-  if (perf.steps === 3 && avg > perf.start * .85) { scale = 1; perf.done = true; return; }
-  if (avg <= 21 || scale <= .45) return;
-  perf.start = perf.start || avg; perf.steps++; scale = Math.max(.45, scale * .8);
+  if (renderer !== chip || phase !== 'idle') return;
+  perf.sum += ms; if (++perf.n < 12) return;
+  if (perf.sum / perf.n > 21) scale = Math.max(.35, scale * .8);
+  resetPerf();
 }
 
 function frame(now) {
   raf = 0; if (lost) return;
+  // At most 30 frames a second, and rest for longer than each frame took, so the computer stays free.
+  if (renderer === soft && last && now - last < Math.max(28, work * (phase === 'bake' ? 1.7 : 2.6))) return wake();
+  const began = performance.now();
   const ms = last ? now - last : 16, dt = Math.min(ms, 100) / 1000; last = now;
   const still = calm.matches;
 
@@ -1016,7 +1032,7 @@ function frame(now) {
   }
   if (phase === 'bake') {
     if (!world) world = next;
-    const until = performance.now() + (still ? 60 : 40); // the backup has many tiny steps, so do a batch
+    const until = performance.now() + 12; // the gentle renderer has many tiny steps, so do a batch
     do renderer.bake(next, bakeAt++); while (renderer === soft && bakeAt < soft.steps && performance.now() < until);
     if (bakeAt >= renderer.steps) { arriveAt(next); phase = still ? 'idle' : 'in'; phaseT = 0; }
   } else if (phase === 'in') {
@@ -1038,9 +1054,16 @@ function frame(now) {
   if (!still) adapt(ms);
   if (!still || phase !== 'bake') { // with reduced motion, the old picture stays up while baking
     fit();
-    if (world && (!still || dirty)) { renderer.draw(renderer.surface.width, renderer.surface.height); dirty = false; }
+    if (world && (!still || dirty)) { drawFrame(); dirty = false; }
   }
+  work = performance.now() - began;
   wake();
+}
+function drawFrame() {
+  const from = performance.now(); renderer.draw(renderer.surface.width, renderer.surface.height);
+  if (renderer !== soft || phase !== 'idle') return;
+  const cost = performance.now() - from; // aim for about 10 ms of work per frame
+  if (cost > 13) budget = Math.max(8000, budget * .85); else if (cost < 7) budget = Math.min(120000, budget * 1.04);
 }
 function wake() {
   if (raf || lost || document.hidden || !renderer) return;
@@ -1211,7 +1234,7 @@ $('photo').addEventListener('click', () => {
   const k = Math.min(2400 / longest, renderer.maxSize() / longest), w = Math.round(cw * k), h = Math.round(ch * k);
   const pic = document.createElement('canvas'), c = pic.getContext('2d'); pic.width = w; pic.height = h;
   const { surface } = renderer;
-  surface.width = w; surface.height = h; renderer.draw(w, h, 1500000); c.drawImage(surface, 0, 0);
+  surface.width = w; surface.height = h; renderer.draw(w, h, 700000); c.drawImage(surface, 0, 0);
   fit(); renderer.draw(surface.width, surface.height);
 
   const unit = Math.min(w, h), pad = unit * .06;
@@ -1239,14 +1262,7 @@ $('photo').addEventListener('click', () => {
 /* ---------- Lifecycle ---------- */
 function fail(text) { $('failText').textContent = text; $('fail').hidden = false; }
 $('reload').addEventListener('click', () => location.reload());
-let lostTimer;
-canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); lost = true; sleep(); lostTimer = setTimeout(useSoft, 3000); });
-canvas.addEventListener('webglcontextrestored', () => {
-  if (renderer === soft) return; // already switched to the backup
-  clearTimeout(lostTimer); lost = false; last = 0;
-  try { initGL(); } catch (e) { console.error(e); return useSoft(); }
-  next = next || world; phase = 'bake'; bakeAt = 0; wake();
-});
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); sleep(); setRenderer(soft); toast('Full 3D stopped, so this is back in gentle mode.'); });
 document.addEventListener('visibilitychange', () => {
   last = 0; resetPerf();
   if (document.hidden) { sleep(); if (audio) { clearTimeout(audio.timer); audio.ctx.suspend(); } }
@@ -1256,9 +1272,7 @@ addEventListener('resize', refresh);
 addEventListener('popstate', () => visit(fromUrl() || 'Aurora', false));
 calm.addEventListener('change', () => { last = 0; refresh(); });
 
-try { if (initGL()) renderer = chip; } catch (e) { console.error(e); }
-if (!renderer) useSoft();
-if (renderer) visit(fromUrl() || 'Aurora', false);
+if (flat.getContext('2d')) { setRenderer(soft); visit(fromUrl() || 'Aurora', false); } else fail('This browser could not draw the planet.');
 </script>
 </body>
 </html>
